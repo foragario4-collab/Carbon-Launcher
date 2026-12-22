@@ -1,0 +1,56 @@
+name: APK bauen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Signierschlüssel aus den Secrets holen
+        env:
+          SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
+        run: |
+          if [ -z "$SIGNING_KEYSTORE" ]; then
+            echo "::error::Secret SIGNING_KEYSTORE fehlt – siehe README (Einmalig einrichten)."
+            exit 1
+          fi
+          echo "$SIGNING_KEYSTORE" | base64 -d > app/carbon.keystore
+
+      - name: APK bauen
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: APK umbenennen
+        run: cp app/build/outputs/apk/release/app-release.apk Carbon-Launcher.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Carbon-Launcher
+          path: Carbon-Launcher.apk
+
+      # Jede neue Version wird als Release veröffentlicht – dort holt die App ihre Updates.
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Carbon Launcher 0.1.${{ github.run_number }}
+          files: Carbon-Launcher.apk
+          make_latest: true
