@@ -26,6 +26,9 @@ class Prefs(context: Context) {
     /** 0 = Carbon-Wellen, 1 = System-Hintergrundbild */
     var wallpaper: Int by mutableStateOf(sp.getInt("wallpaper", 0))
         private set
+    /** Welche Carbon-Wellen zuletzt als System-Hintergrund gesetzt wurden ("hell"/"dunkel"). */
+    var appliedWallpaper: String by mutableStateOf(sp.getString("appliedWallpaper", "").orEmpty())
+        private set
     var home: List<String> by mutableStateOf(readList("home"))
         private set
     var dock: List<String> by mutableStateOf(readList("dock"))
@@ -48,7 +51,12 @@ class Prefs(context: Context) {
     fun updateColumns(v: Int) { columns = v; sp.edit().putInt("columns", v).apply() }
     fun updateDockLabels(v: Boolean) { dockLabels = v; sp.edit().putBoolean("dockLabels", v).apply() }
     fun updateIconStyle(v: Int) { iconStyle = v; sp.edit().putInt("iconStyle", v).apply() }
-    fun updateWallpaper(v: Int) { wallpaper = v; sp.edit().putInt("wallpaper", v).apply() }
+    fun updateWallpaper(v: Int) {
+        wallpaper = v
+        sp.edit().putInt("wallpaper", v).apply()
+        if (v != 0) markWallpaperApplied("")
+    }
+    fun markWallpaperApplied(key: String) { appliedWallpaper = key; sp.edit().putString("appliedWallpaper", key).apply() }
 
     fun setLayout(newHome: List<String>, newDock: List<String>) {
         home = newHome.distinct()

@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import at.carbonos.launcher.ui.AppDrawer
 import at.carbonos.launcher.ui.AppMenu
-import at.carbonos.launcher.ui.CarbonWallpaper
 import at.carbonos.launcher.ui.Dock
 import at.carbonos.launcher.ui.HomePager
 import at.carbonos.launcher.ui.LocalCarbon
@@ -63,6 +62,8 @@ import at.carbonos.launcher.ui.homePages
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var prefs: Prefs
@@ -121,6 +122,15 @@ fun CarbonApp(activity: ComponentActivity, prefs: Prefs, repo: AppRepository, ho
         }
     }
 
+    // Carbon-Wellen als echtes Android-Hintergrundbild setzen (wechselt mit Hell/Dunkel).
+    LaunchedEffect(dark, prefs.wallpaper) {
+        val key = if (dark) "dunkel" else "hell"
+        if (prefs.wallpaper == 0 && prefs.appliedWallpaper != key) {
+            val ok = withContext(Dispatchers.Default) { runCatching { CarbonWallpaper.apply(activity, dark) }.isSuccess }
+            if (ok) prefs.markWallpaperApplied(key)
+        }
+    }
+
     var drawerOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<AppEntry?>(null) }
@@ -155,8 +165,6 @@ fun CarbonApp(activity: ComponentActivity, prefs: Prefs, repo: AppRepository, ho
 
     CompositionLocalProvider(LocalCarbon provides colors) {
         Box(Modifier.fillMaxSize()) {
-            if (prefs.wallpaper == 0) CarbonWallpaper(dark)
-
             // Startbildschirm
             Column(
                 Modifier

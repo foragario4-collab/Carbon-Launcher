@@ -237,7 +237,7 @@ fun SettingsSheet(prefs: Prefs, onDismiss: () -> Unit) {
             Segmented(listOf("Carbon-Wellen", "Eigenes Bild"), prefs.wallpaper) { prefs.updateWallpaper(it) }
             if (prefs.wallpaper == 1) {
                 Text(
-                    "Das Bild stellst du in den Android-Einstellungen unter Hintergrund ein.",
+                    "Wähle dein Bild in den Android-Einstellungen unter Hintergrund. Carbon lässt es dann unverändert.",
                     style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, color = c.muted),
                     modifier = Modifier.padding(start = 4.dp, top = 8.dp),
                 )
