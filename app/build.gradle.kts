@@ -21,7 +21,7 @@ android {
 
     // Der Signierschlüssel liegt NICHT im Repo, sondern als GitHub-Secret (siehe README).
     // Immer derselbe Schlüssel = neue Versionen lassen sich über die alte installieren.
-    val signingPassword = System.getenv("SIGNING_PASSWORD")
+    val signingPassword = System.getenv("SIGNING_PASSWORD")?.trim()
     signingConfigs {
         create("carbon") {
             storeFile = file("carbon.keystore")
