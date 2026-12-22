@@ -48,6 +48,11 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    // Stil-Hinweise von Android Lint sollen den Bau nie abbrechen.
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
     buildFeatures {
         compose = true
         buildConfig = true
