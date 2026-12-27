@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.RoundedCorner
 
 /** Farben, Schrift und Dichte einmal laden bzw. bei Hell/Dunkel-Wechsel erneuern. */
 fun Ui.setup(ctx: Context) {
@@ -11,6 +14,11 @@ fun Ui.setup(ctx: Context) {
     d = r.displayMetrics.density
     h = r.displayMetrics.heightPixels / d
     w = r.displayMetrics.widthPixels / d
+    // Jede Ecke einzeln erfragen, die größere zählt (manche Handys sind unten anders gerundet als oben).
+    val screen = ctx.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+    fun round(vararg at: Int) = at.maxOf { screen?.getRoundedCorner(it)?.radius ?: 0 } / d
+    cornerTop = round(RoundedCorner.POSITION_TOP_LEFT, RoundedCorner.POSITION_TOP_RIGHT)
+    cornerBottom = round(RoundedCorner.POSITION_BOTTOM_LEFT, RoundedCorner.POSITION_BOTTOM_RIGHT)
     val dark = (r.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     if (c.dark != dark) c = Colors(dark)
     if (light === Typeface.DEFAULT) {

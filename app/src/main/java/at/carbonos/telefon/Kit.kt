@@ -78,6 +78,12 @@ object Ui {
     var h = 900f
     var w = 412f
     val small get() = h < 770f
+    /** Rundung der Bildschirmecken dieses Handys in dp, vom System gemeldet. 0 = eckig oder unbekannt. */
+    var cornerTop = 0f
+    var cornerBottom = 0f
+
+    /** Rundung für eine Fläche, die mit diesem Abstand in der Ecke liegt: beide Bögen haben denselben Mittelpunkt. */
+    fun nested(corner: Float, gap: Float, other: Float) = if (corner < 12f) other else (corner - gap).coerceIn(20f, 72f)
     var c = Colors(true)
     var light: Typeface = Typeface.DEFAULT
     var reg: Typeface = Typeface.DEFAULT

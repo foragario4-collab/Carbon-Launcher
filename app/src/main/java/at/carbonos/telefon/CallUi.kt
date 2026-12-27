@@ -174,9 +174,17 @@ enum class Pop { RING, QUICK, CALL, MINI }
 
 /**
  * Kamera-Ausschnitt, alles in dp. top: Höhe der Statusleiste, cam: Breite der Kamera, mid: Mitte der Kamera von oben.
+ * cx: Mitte der Kamera von links. r: Rundung der Pop-up-Ecken, passend zur Bildschirmecke.
  * touch: Darf das Pop-up auch auf Höhe der Statusleiste angetippt werden?
  */
-data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean)
+data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean, val cx: Int = 206, val r: Float = 40f) {
+    /** Innenabstand, bei dem runde Knöpfe überall gleich weit von der Rundung weg sind. */
+    val pad: Int get() = maxOf(14, Math.ceil((r - 22 - (r - 28) / 1.41421f).toDouble()).toInt())
+    /** Höhe der Mini-Leiste: immer etwas größer als die Kamera. */
+    val bar: Int get() = maxOf(36, cam.coerceAtMost(60) + 8)
+
+    companion object { const val GAP = 6 }
+}
 
 /** Inhalt des Pop-ups. Baut sich nur neu auf, wenn die Form wechselt. */
 class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = null, private val act: Act) : FrameLayout(ctx) {
@@ -204,13 +212,13 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             mode = m
             live.clear()
             removeAllViews()
-            val host = PopHost(context, if (notch != null) 40f else 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
+            val host = PopHost(context, notch?.r ?: 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
                 if (m == Pop.RING || m == Pop.QUICK) v.p.color else 0, moving)
             val inside = notch != null && (m != Pop.MINI || notch.touch)
             when {
                 notch == null -> host.pad(12, 6, 12, 32)
-                m == Pop.MINI && inside -> host.pad(12, maxOf(2, notch.mid - 19), 12, 24)
-                inside -> host.pad(8, if (notch.touch) 4 else 6, 8, 32)
+                m == Pop.MINI && inside -> host.pad(12, maxOf(2, notch.mid - notch.bar / 2), 12, 24)
+                inside -> host.pad(Notch.GAP, Notch.GAP, Notch.GAP, 32)
                 else -> host.pad(12, notch.top + 6, 12, 32)
             }
             beside = notch != null && notch.touch && ((m == Pop.RING && fits(v.p, 54, notch)) || (m == Pop.CALL && fits(v.p, 48, notch)))
@@ -223,10 +231,11 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             // Die schwarze Fläche reicht bis ganz nach oben. Liegt sie über der Statusleiste, rückt auch der Inhalt hoch:
             // kurze Namen neben die Kamera, lange direkt darunter. Sonst beginnt er unter der Statusleiste.
             if (notch != null && m != Pop.MINI) {
-                val y = if (beside) 12 else if (notch.touch) notch.mid + 18 else notch.top + 2
-                body.setPadding(body.paddingLeft, dp(y), body.paddingRight, body.paddingBottom)
+                val side = notch.pad
+                val y = if (beside) side - 2 else (if (notch.touch) notch.mid + notch.cam.coerceAtMost(60) / 2 + 6 else notch.top + 8) - Notch.GAP
+                body.pad(side, maxOf(y, side - 2), side, side)
             }
-            body.background = Shape(Ui.c.pop, 0, if (notch != null) 40f else 36f, low = if (m == Pop.MINI) 0 else Ui.c.popLow)
+            body.background = Shape(Ui.c.pop, 0, notch?.r ?: 36f, low = if (m == Pop.MINI) 0 else Ui.c.popLow)
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
             put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
@@ -286,8 +295,9 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         val m = Paint(Paint.ANTI_ALIAS_FLAG)
         m.typeface = Ui.med
         m.textSize = px(17f)
-        val room = min(Ui.w, 460f) / 2 - n.cam / 2f - 8 - 14 - avatar - 12 - 8
-        return m.measureText(p.name) <= px(room)
+        val left = n.cx - n.cam / 2f - Notch.GAP - n.pad - avatar - 12 - 8
+        val right = Ui.w - n.cx - n.cam / 2f - Notch.GAP - n.pad - 118 - 8
+        return Ui.w <= 460 && right >= 0 && m.measureText(p.name) <= px(left)
     }
 
     private fun btn(s: String, d: String, f: () -> Unit) =
@@ -354,8 +364,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private fun island(v: CallVm, n: Notch) = row(context) {
         add(row(context, Gravity.CENTER_VERTICAL or Gravity.LEFT) {
             pad(5, 0, 0, 0)
-            add(Avatar(context, 28f, 11f).set(v.p))
-        }, 62, 38)
+            add(Avatar(context, n.bar - 10f, 11f).set(v.p))
+        }, 62, n.bar)
         add(View(context), if (n.cam > 120) 30 else n.cam, 1)
         add(row(context, Gravity.CENTER_VERTICAL or Gravity.RIGHT) {
             pad(0, 0, 12, 0)
@@ -365,7 +375,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 t.text = if (it.phase == Phase.DIAL) "Ruft an" else if (it.phase == Phase.HOLD) "Pause" else statusOf(it)
                 t.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.ink2)
             }
-        }, 62, 38)
+        }, 62, n.bar)
         tap("Anruf mit ${v.p.name} öffnen", false) { act(A.POP, null) }
     }
 
@@ -640,11 +650,12 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
     /* ---------- Karten und Menüs über dem Gespräch ---------- */
 
     private fun secondCall(p: Person) {
-        val host = PopHost(context, 36f, 20f, p.color, true)
+        val r = Ui.nested(Ui.cornerTop, 12f, 36f)
+        val host = PopHost(context, r, 20f, p.color, true)
         host.pad(12, 6, 12, 32)
         host.put(col(context) {
             pad(16, 16, 16, 12)
-            background = Shape(Ui.c.pop, 0, 36f, low = Ui.c.popLow)
+            background = Shape(Ui.c.pop, 0, r, low = Ui.c.popLow)
             isClickable = true
             add(row(context) {
                 add(Avatar(context, 52f, 19f).set(p), r = 12)
@@ -823,7 +834,7 @@ fun rows(ctx: Context, items: List<Item>, inPop: Boolean = false, chevron: Boole
 /** Karte, die von unten kommt. */
 fun panel(ctx: Context, title: String, body: View): LinearLayout = col(ctx) {
     pad(12, 10, 12, 12)
-    background = Shape(Ui.c.pop, Ui.c.popSt, 36f)
+    background = Shape(Ui.c.pop, Ui.c.popSt, Ui.nested(Ui.cornerBottom, 12f, 36f).coerceIn(28f, 48f))
     isClickable = true
     add(View(ctx).apply { background = Shape(Ui.c.faint, 0, PILL) }, 36, 5, g = Gravity.CENTER_HORIZONTAL)
     add(text(ctx, title, 13f, Ui.c.mut, 500), MATCH, l = 4, t = 14, b = 10, r = 4)

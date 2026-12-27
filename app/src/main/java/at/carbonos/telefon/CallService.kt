@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -161,15 +162,22 @@ class CallService : InCallService() {
         val w = resources.displayMetrics.widthPixels
         if (w > resources.displayMetrics.heightPixels) return null
         val cut = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.cutout
-        val r = cut?.boundingRectTop ?: Rect()
+        val rect = cut?.boundingRectTop ?: Rect()
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         val bar = maxOf(cut?.safeInsetTop ?: 0, if (id != 0) resources.getDimensionPixelSize(id) else 0)
-        fun d(v: Int) = (v / Ui.d + 0.5f).toInt()
-        // Kein Ausschnitt gefunden oder Kamera nicht in der Mitte: trotzdem ganz oben, Inhalt unter der Kamera.
-        if (r.isEmpty || abs(r.centerX() - w / 2) > w / 10) return Notch(d(bar), 200, d(bar) / 2, NotchService.on != null)
-        // Manche Geräte melden den Ausschnitt ab der Oberkante, dann sitzt die Kamera mittig in der Statusleiste.
-        val mid = if (r.top > dp(2)) r.centerY() else bar / 2
-        return Notch(d(bar), d(r.width()).coerceIn(24, 120), d(mid), NotchService.on != null)
+        fun d(v: Float) = (v / Ui.d + 0.5f).toInt()
+        val width = d(w.toFloat())
+        // Auf breiten Bildschirmen liegt das Pop-up nicht in der Ecke, dann gilt die normale Rundung.
+        val r = if (width <= 460) Ui.nested(Ui.cornerTop, Notch.GAP.toFloat(), 40f) else 40f
+        // Die genaue Form der Kamera. Das Rechteck reicht oft bis zur Oberkante und ist nur eine grobe Angabe.
+        val b = RectF()
+        cut?.cutoutPath?.computeBounds(b, true)
+        if (b.isEmpty || b.top > bar || b.width() > w * 0.6f) b.set(rect)
+        val touch = NotchService.on != null
+        // Keine Kamera oder ganz in der Ecke: trotzdem ganz oben, Inhalt darunter.
+        if (b.isEmpty || abs(b.centerX() - w / 2f) > w / 4f) return Notch(d(bar.toFloat()), 200, d(bar / 2f), touch, width / 2, r)
+        val mid = if (b.top > dp(2)) b.centerY() else bar / 2f
+        return Notch(d(bar.toFloat()), d(b.width()).coerceIn(16, 200), d(mid), touch, d(b.centerX()), r)
     }
 
     fun full() {
@@ -237,6 +245,7 @@ class CallService : InCallService() {
                 if (helper != null) LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else LayoutParams.TYPE_APPLICATION_OVERLAY,
                 (if (hiding) 0 else calm) or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
             p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            p.x = shift(n, mode, helper != null)
             p.title = "Anruf"
             if (n != null) {
                 p.flags = p.flags or LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_LAYOUT_NO_LIMITS
@@ -260,8 +269,10 @@ class CallService : InCallService() {
             val hide = hides(helper, view.notch)
             view.notch = view.notch?.copy(touch = helper || hide)
             view.show(v, mode)
-            if (p.width != w || hide != hiding) {
+            val x = shift(view.notch, mode, helper)
+            if (p.width != w || p.x != x || hide != hiding) {
                 p.width = w
+                p.x = x
                 p.flags = if (hide) p.flags and calm.inv() else p.flags or calm
                 if (!hide && hiding) view.windowInsetsController?.show(WindowInsets.Type.statusBars())
                 hiding = hide
@@ -270,6 +281,9 @@ class CallService : InCallService() {
             }
         }
     }
+
+    /** Die Mini-Leiste sitzt genau mittig um die Kamera, auch wenn die nicht in der Bildschirmmitte ist. */
+    private fun shift(n: Notch?, m: Pop, touch: Boolean) = if (n != null && touch && m == Pop.MINI) dp(n.cx) - resources.displayMetrics.widthPixels / 2 else 0
 
     private fun hideBar(v: PopView) {
         val ask = Runnable {

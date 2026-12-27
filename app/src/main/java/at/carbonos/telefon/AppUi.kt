@@ -889,6 +889,8 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             Item("Unbekannte Nummer", I.info) { go(1) },
             Item("Zweiter Anruf dazu", I.add) { go(2) }
         ), true), MATCH)
+        val r = Math.round(Ui.cornerTop)
+        add(text(context, if (r > 0) "Erkannte Ecken dieses Handys: $r dp oben, ${Math.round(Ui.cornerBottom)} dp unten" else "Dieses Handy meldet keine runden Ecken", 13f, c.mut, center = true, lines = 2), MATCH, t = 12)
     })
 
     private fun span(m: Int) = if (m >= 60 && m % 60 == 0) "${m / 60} Std." else if (m > 60) "${m / 60} Std. ${m % 60} Min." else "$m Min."
