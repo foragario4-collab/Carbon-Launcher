@@ -68,9 +68,10 @@ fun statusOf(v: CallVm): String {
 /**
  * Gibt seinem ersten Kind Tiefe: weicher Schatten, Lichtkante wie bei Glas und innen eine leichte Wölbung.
  * glow: Farbe für die indirekte Beleuchtung, rundherum überall gleich hell (0 = keine).
+ * black: Fläche bleibt echtes Schwarz, ohne Aufhellung innen. Auf OLED sind die Pixel dort aus.
  * power: wie kräftig sie ist. moving: atmet langsam, solange es klingelt.
  */
-class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false, private val power: Float = 1f) : FrameLayout(ctx) {
+class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false, private val power: Float = 1f, private val black: Boolean = false) : FrameLayout(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val q = RectF()
@@ -143,7 +144,7 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
         val c = getChildAt(0) ?: return
         if (c.scaleX != 1f || edge == null) return
         p.color = 0xFFFFFFFF.toInt()
-        if (night) {
+        if (night && !black) {
             // Ringe liegen komplett innen, bis knapp an den Rand.
             p.shader = bulge
             for (i in 1..5) ring(canvas, px(i * 1.25f + 0.5f), px(i * 2.5f))
@@ -154,7 +155,7 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
         } else {
             p.shader = null
             // Das Licht streift auch die Innenkante, dazu eine feine, überall gleiche Linie.
-            for (i in 1..5) { p.color = alpha(glow, (light() * 11).toInt()); ring(canvas, px(i * 0.9f), px(i * 1.8f)) }
+            if (!black) for (i in 1..5) { p.color = alpha(glow, (light() * 11).toInt()); ring(canvas, px(i * 0.9f), px(i * 1.8f)) }
             p.color = alpha(glow, (light() * 200).toInt())
             ring(canvas, px(0.6f), px(1.2f))
         }
@@ -242,7 +243,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             removeAllViews()
             val host = PopHost(context, notch?.r ?: 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
                 if (notch != null || m == Pop.RING || m == Pop.QUICK) v.p.color else 0,
-                moving && (m == Pop.RING || m == Pop.QUICK), if (m == Pop.RING || m == Pop.QUICK) 1f else 0.62f)
+                moving && (m == Pop.RING || m == Pop.QUICK), if (m == Pop.RING || m == Pop.QUICK) 1f else 0.62f, notch != null)
             val inside = notch != null && (m != Pop.MINI || notch.touch)
             when {
                 notch == null -> host.pad(12, 6, 12, 32)
@@ -264,7 +265,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 val y = if (beside) side - 2 else (if (notch.touch) notch.mid + notch.cam.coerceAtMost(60) / 2 + 6 else notch.top + 8) - Notch.GAP
                 body.pad(side, maxOf(y, side - 2), side, side)
             }
-            body.background = Shape(Ui.c.pop, 0, notch?.r ?: 36f, low = if (m == Pop.MINI) 0 else Ui.c.popLow)
+            body.background = Shape(if (notch != null) BLACK else Ui.c.pop, 0, notch?.r ?: 36f, low = if (m == Pop.MINI || notch != null) 0 else Ui.c.popLow)
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
             put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
@@ -274,8 +275,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 body.pivotY = 0f
                 body.scaleX = if (m == Pop.MINI) 0.7f else 0.4f
                 body.scaleY = if (m == Pop.MINI) 0.8f else 0.25f
-                body.alpha = 0f
-                body.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420).setInterpolator(ease).withEndAction { host.invalidate() }.start()
+                // Sofort deckend schwarz, sonst schimmert die Kamera beim Aufklappen kurz durch.
+                body.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(ease).withEndAction { host.invalidate() }.start()
             } else if (first) {
                 host.translationY = -px(220f)
                 host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
@@ -294,7 +295,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         if (notch == null) { animate().translationY(-px(240f)).setDuration(220).start(); return }
         pivotX = width / 2f
         pivotY = 0f
-        animate().scaleX(0.35f).scaleY(0.2f).alpha(0f).setDuration(220).start()
+        animate().scaleX(0.35f).scaleY(0.2f).setDuration(220).start()
     }
 
     /** Wischen: nach oben kleiner, nach unten Vollbild. */
@@ -327,7 +328,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private var name = Name(emptyList(), 17f)
 
     private val ruler = Paint(Paint.ANTI_ALIAS_FLAG)
-    private companion object { const val SMALL = 17f }
+    private companion object { const val SMALL = 17f; const val BLACK = 0xFF000000.toInt(); const val APART = 18 }
     private fun wide(s: String, size: Float): Float {
         ruler.typeface = Ui.med
         ruler.textSize = px(size)
@@ -342,7 +343,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private fun plan(p: Person, m: Pop, n: Notch?) {
         val ring = m == Pop.RING
         val avatar = if (ring) 54 else 48
-        val buttons = if (ring) 118 else 104
+        val buttons = if (ring) 110 + APART else 104
         val gap = if (n != null) Notch.GAP else 12
         val pad = n?.pad ?: 14
         val x = gap + pad + avatar + 12f
@@ -367,7 +368,9 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 return if (h <= avatar + 14) Math.ceil(h.toDouble()).toInt() else null
             }
             fun take(x: Name) { beside = true; dodge = free; name = x }
-            for (z in floatArrayOf(17f, 16f, 15f, 14f)) {
+            for (z in floatArrayOf(17f, 16f, 15f, 14f, 13f)) {
+                // Teilbare Namen lieber auf zwei Zeilen als winzig.
+                if (z < 14f && cuts.isNotEmpty()) break
                 val h = room(SMALL, z * 1.26f, 0f)
                 if (h != null && wide(s, z) <= full) return take(Name(listOf(s), z, h))
             }
@@ -400,7 +403,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)
             add(callBtn(context, false, 50, 24f, "Ablehnen") { act(A.DECLINE, null) }, 50, 50, l = 10)
-            add(callBtn(context, true, 50, 24f, "Annehmen") { act(A.ACCEPT, null) }, 50, 50, l = 8, r = dodge)
+            add(callBtn(context, true, 50, 24f, "Annehmen") { act(A.ACCEPT, null) }, 50, 50, l = APART, r = dodge)
         }, MATCH)
         add(row(context) {
             add(btn("Nachricht", I.msg) { act(A.SHEET, "quick") }, 0, 44, 1f)
@@ -524,7 +527,7 @@ private fun control(ctx: Context, k: String, size: Int, icon: Float, label: Floa
 /* ===================== Vollbild ===================== */
 
 class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
-    private val waves = Waves(ctx)
+    private val waves = Waves(ctx, true)
     private val body = FrameLayout(ctx)
     private val sheet = FrameLayout(ctx)
     private val live = ArrayList<(CallVm) -> Unit>()

@@ -488,7 +488,9 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
 }
 
 /** Wellen-Hintergrund aus Carbon OS. */
-class Waves(ctx: Context) : View(ctx) {
+class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
+    // hideCam: oben echtes Schwarz, in dem die Kamera verschwindet. Läuft nach unten unsichtbar in den Hintergrund aus.
+    private var top: LinearGradient? = null
     private val fills = ArrayList<Pair<Path, LinearGradient>>()
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     var tint = Ui.c.waveTint
@@ -501,6 +503,7 @@ class Waves(ctx: Context) : View(ctx) {
     private fun build() {
         fills.clear()
         if (width == 0 || height == 0) return
+        top = if (hideCam && Ui.c.dark) LinearGradient(0f, px(90f), 0f, px(260f), 0xFF000000.toInt(), Ui.c.bg, Shader.TileMode.CLAMP) else null
         val sx = width / 390f; val sy = height / 844f
         val a = if (Ui.c.dark) 0x2B else 0x42
         for (w in list) {
@@ -519,6 +522,13 @@ class Waves(ctx: Context) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Ui.c.bg)
+        top?.let {
+            p.style = Paint.Style.FILL
+            p.color = Color.WHITE
+            p.shader = it
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), px(260f)), 0f, 0f, p)
+            p.shader = null
+        }
         for ((path, g) in fills) {
             p.style = Paint.Style.FILL
             p.color = Color.WHITE
