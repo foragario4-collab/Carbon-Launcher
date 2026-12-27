@@ -3,12 +3,10 @@ package at.carbonos.telefon
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
@@ -69,20 +67,19 @@ fun statusOf(v: CallVm): String {
 
 /**
  * Gibt seinem ersten Kind Tiefe: weicher Schatten, Lichtkante wie bei Glas und innen eine leichte Wölbung.
- * glow: Beim Klingeln läuft ein Lichtschein in dieser Farbe um den Rand (0 = keiner).
+ * glow: Farbe für die indirekte Beleuchtung, rundherum überall gleich hell (0 = keine).
+ * power: wie kräftig sie ist. moving: atmet langsam, solange es klingelt.
  */
-class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false) : FrameLayout(ctx) {
+class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false, private val power: Float = 1f) : FrameLayout(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val q = RectF()
     private val e = RectF()
-    private val turn = Matrix()
     private val fill = Ui.c.pop
     private val dark = Ui.c.shadow
     private val night = Ui.c.dark
     private val t0 = System.nanoTime()
     private var edge: LinearGradient? = null
-    private var sweep: SweepGradient? = null
     private var bulge: LinearGradient? = null
     private var rad = 0f
 
@@ -104,12 +101,6 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
             intArrayOf(alpha(w, if (night) 0x8C else 0xFF), alpha(w, if (night) 0x2B else 0xB0), alpha(w, if (night) 0x24 else 0x90), alpha(w, if (night) 0xB8 else 0xFF)),
             floatArrayOf(0f, 0.35f, 0.6f, 1f), Shader.TileMode.CLAMP)
         bulge = LinearGradient(0f, q.top, 0f, q.bottom, alpha(w, 0x02), alpha(w, 0x0B), Shader.TileMode.CLAMP)
-        if (glow != 0) {
-            val g = glow and 0xFFFFFF
-            sweep = SweepGradient(q.width() / 2 + q.left, q.height() / 2 + q.top,
-                intArrayOf(alpha(g, 0x30), alpha(g, 0xFF), alpha(w, 0xFF), alpha(g, 0xFF), alpha(g, 0x30), alpha(g, 0xC0), alpha(g, 0x30)),
-                floatArrayOf(0f, 0.12f, 0.2f, 0.28f, 0.45f, 0.7f, 1f))
-        }
     }
 
     private fun ring(canvas: Canvas, inset: Float, width: Float) {
@@ -120,14 +111,17 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
         canvas.drawRoundRect(e, k, k, p)
     }
 
-    private fun secs() = if (moving) (System.nanoTime() - t0) / 1e9 else 0.6
+    private fun secs() = if (moving) (System.nanoTime() - t0) / 1e9 else 0.0
+
+    /** Helligkeit von 0 bis 1. Beim Klingeln atmet sie ruhig, sonst bleibt sie gleich. */
+    private fun light() = power * (0.86 + 0.14 * kotlin.math.sin(secs() * 2.4)).toFloat()
 
     override fun onDraw(canvas: Canvas) {
         val c = getChildAt(0) ?: return
         if (c.scaleX != 1f) { if (moving && glow != 0) postInvalidateOnAnimation(); return }
         prepare(c)
         // Ohne Ausschneiden: die Fläche deckt die Mitte ab, so bleiben die Rundungen glatt.
-        if (blur > 0f) {
+        if (blur > 0f && !(night && glow != 0)) {
             p.style = Paint.Style.FILL
             p.color = fill
             p.setShadowLayer(px(blur), 0f, px(blur * 0.4f), dark)
@@ -135,11 +129,11 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
             p.clearShadowLayer()
         }
         if (glow != 0) {
-            // Atmender Schein nach außen, aus wenigen weichen Ringen.
-            val a = 0.75 + 0.25 * kotlin.math.sin(secs() * 3.2)
-            for (i in 1..9) {
-                p.color = alpha(glow, (a * 34 * (1 - i / 10.0)).toInt())
-                ring(canvas, 0f, px(i * 3.2f))
+            // Indirektes Licht: viele hauchdünne Ringe, die nach außen weich auslaufen. Auf jeder Seite gleich.
+            val a = light() * 27
+            for (i in 1..HALO) {
+                p.color = alpha(glow, (a * (1 - i / (HALO + 1f))).toInt())
+                ring(canvas, 0f, px(i * 2.2f))
             }
         }
     }
@@ -154,18 +148,21 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
             p.shader = bulge
             for (i in 1..5) ring(canvas, px(i * 1.25f + 0.5f), px(i * 2.5f))
         }
-        p.shader = edge
-        ring(canvas, px(0.75f), px(1.5f))
-        val s = sweep
-        if (s != null) {
-            turn.setRotate((secs() * 110 % 360).toFloat(), q.left + q.width() / 2, q.top + q.height() / 2)
-            s.setLocalMatrix(turn)
-            p.shader = s
-            ring(canvas, px(1f), px(2f))
+        if (glow == 0) {
+            p.shader = edge
+            ring(canvas, px(0.75f), px(1.5f))
+        } else {
+            p.shader = null
+            // Das Licht streift auch die Innenkante, dazu eine feine, überall gleiche Linie.
+            for (i in 1..5) { p.color = alpha(glow, (light() * 11).toInt()); ring(canvas, px(i * 0.9f), px(i * 1.8f)) }
+            p.color = alpha(glow, (light() * 200).toInt())
+            ring(canvas, px(0.6f), px(1.2f))
         }
         p.shader = null
         if (moving && glow != 0) postInvalidateOnAnimation()
     }
+
+    private companion object { const val HALO = 12 }
 }
 
 /* ===================== Pop-up von oben ===================== */
@@ -244,7 +241,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             live.clear()
             removeAllViews()
             val host = PopHost(context, notch?.r ?: 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
-                if (m == Pop.RING || m == Pop.QUICK) v.p.color else 0, moving)
+                if (notch != null || m == Pop.RING || m == Pop.QUICK) v.p.color else 0,
+                moving && (m == Pop.RING || m == Pop.QUICK), if (m == Pop.RING || m == Pop.QUICK) 1f else 0.62f)
             val inside = notch != null && (m != Pop.MINI || notch.touch)
             when {
                 notch == null -> host.pad(12, 6, 12, 32)
@@ -319,12 +317,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
 
     override fun onTouchEvent(e: MotionEvent) = false
 
-    /**
-     * Fertig berechneter Platz für den Namen.
-     * above: Der Zusatz (oder die Gesprächszeit) steht oben neben der Kamera, der Name ungeteilt darunter.
-     * h: feste Höhe, damit die letzte Zeile sicher unter der Kamera beginnt. 0 = normal mittig.
-     */
-    private class Name(val lines: List<String>, val size: Float, val above: Boolean = false, val h: Int = 0)
+    /** Fertig berechneter Platz für den Namen. h: feste Höhe, damit die letzte Zeile sicher unter der Kamera beginnt. 0 = mittig. */
+    private class Name(val lines: List<String>, val size: Float, val h: Int = 0)
 
     /** Steht die Person gerade links neben der Kamera? */
     private var beside = false
@@ -333,6 +327,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private var name = Name(emptyList(), 17f)
 
     private val ruler = Paint(Paint.ANTI_ALIAS_FLAG)
+    private companion object { const val SMALL = 17f }
     private fun wide(s: String, size: Float): Float {
         ruler.typeface = Ui.med
         ruler.textSize = px(size)
@@ -340,11 +335,9 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     }
 
     /**
-     * Entscheidet wie ein Mensch, der den Anruf sieht:
-     * 1. Passt alles in eine Zeile neben die Kamera, bleibt es eine Zeile.
-     * 2. Echte Namen teilen sich an einer sinnvollen Stelle (Max / Mustermann).
-     * 3. Nummern und einzelne Wörter werden nie geteilt. Sie stehen ganz unter der Kamera, der Zusatz darüber.
-     * 4. Geht nichts davon, rutscht die ganze Zeile unter die Kamera.
+     * Bei jedem Anrufer derselbe Aufbau: oben klein „Ruft an“ (im Gespräch die Zeit) neben der Kamera,
+     * darunter groß der Name auf der vollen Breite. Lange Namen werden zuerst etwas kleiner und dann
+     * an einer sinnvollen Stelle auf zwei Zeilen verteilt. Nummern werden nie geteilt.
      */
     private fun plan(p: Person, m: Pop, n: Notch?) {
         val ring = m == Pop.RING
@@ -370,34 +363,29 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             fun room(first: Float, second: Float, tail: Float): Int? {
                 val mid = top + (avatar - first - 2 - second - tail) / 2 + first + 2
                 if (mid >= camEnd) return 0
-                val h = maxOf(avatar.toFloat(), camEnd - top + second + tail)
+                val h = maxOf(avatar.toFloat(), camEnd - top + second + tail, first + 2 + second + tail + 3)
                 return if (h <= avatar + 14) Math.ceil(h.toDouble()).toInt() else null
             }
             fun take(x: Name) { beside = true; dodge = free; name = x }
-            for (z in floatArrayOf(17f, 16f, 15f)) if (wide(s, z) <= toCam) return take(Name(listOf(s), z))
-            for (z in floatArrayOf(17f, 16f, 15f)) {
-                val h = room(z * 1.26f, z * 1.26f, if (ring) 0f else 20f)
-                cut(z) { a, b -> wide(a, z) <= toCam && wide(b, z) <= toCam }?.let { return take(Name(listOf(it.first, it.second), z)) }
-                if (h != null) cut(z) { a, b -> wide(a, z) <= toCam && wide(b, z) <= full }?.let { return take(Name(listOf(it.first, it.second), z, h = h)) }
-            }
             for (z in floatArrayOf(17f, 16f, 15f, 14f)) {
-                val h = room(18f, z * 1.26f, 0f)
-                if (h != null && wide(s, z) <= full) return take(Name(listOf(s), z, true, h))
+                val h = room(SMALL, z * 1.26f, 0f)
+                if (h != null && wide(s, z) <= full) return take(Name(listOf(s), z, h))
             }
-            val h = room(18f, 18f, if (ring) 0f else 20f)
-            if (h != null) cut(14f) { a, b -> wide(a, 14f) <= toCam && wide(b, 14f) <= full }?.let { return take(Name(listOf(it.first, it.second), 14f, h = h)) }
+            for (z in floatArrayOf(15f, 14f, 13f)) {
+                val h = room(SMALL + z * 1.26f, z * 1.26f, 0f) ?: continue
+                cut(z) { a, b -> wide(a, z) <= toCam && wide(b, z) <= full }?.let { return take(Name(listOf(it.first, it.second), z, h)) }
+            }
         }
         val w = end - x
-        name = floatArrayOf(17f, 16f, 15f).firstOrNull { wide(s, it) <= w }?.let { Name(listOf(s), it) }
-            ?: listOf(17f, 16f, 15f, 14f).firstNotNullOfOrNull { z -> cut(z) { a, b -> wide(a, z) <= w && wide(b, z) <= w }?.let { Name(listOf(it.first, it.second), z) } }
+        name = listOf(17f, 16f, 15f).firstOrNull { wide(s, it) <= w }?.let { Name(listOf(s), it) }
+            ?: listOf(16f, 15f, 14f).firstNotNullOfOrNull { z -> cut(z) { a, b -> wide(a, z) <= w && wide(b, z) <= w }?.let { Name(listOf(it.first, it.second), z) } }
             ?: Name(listOf(s), if (wide(s, 14f) <= w) 14f else 13f)
     }
 
-    /** Name und Zusatz nach dem Plan. small = Zeile für Zusatz oder Gesprächszeit. */
-    private fun who(small: View?) = col(context, if (name.h > 0) Gravity.BOTTOM else Gravity.CENTER_VERTICAL) {
-        if (name.above && small != null) add(small, MATCH, b = 2)
+    /** Kleine Zeile oben, Name darunter. Immer gleich, egal wer anruft. */
+    private fun who(small: View) = col(context, if (name.h > 0) Gravity.BOTTOM else Gravity.CENTER_VERTICAL) {
+        add(small, MATCH, b = 2)
         for (l in name.lines) add(text(context, l, name.size, w = 500), MATCH)
-        if (!name.above && small != null) add(small, MATCH, t = 2)
     }
 
     private fun btn(s: String, d: String, f: () -> Unit) =
@@ -408,14 +396,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         add(row(context) {
             add(row(context) {
                 add(Avatar(context, 54f, 20f).set(v.p), r = 12)
-                val sub = when {
-                    v.p.name.startsWith("Unterdrückt") -> if (beside) "Anruf" else "Eingehender Anruf"
-                    !v.p.known -> listOf("Unbekannt", if (beside) "" else v.p.label).filter { it.isNotEmpty() }.joinToString(" · ")
-                    name.above -> "Anruf von"
-                    else -> if (beside) "ruft dich an" else "Eingehender Anruf"
-                }
-                // Bei zwei Namenszeilen fällt der Zusatz weg, sonst wird es zu voll.
-                add(who(if (name.lines.size == 1) text(context, sub, 13f, Ui.c.mut) else null), 0, if (name.h > 0) name.h else WRAP, 1f)
+                add(who(text(context, "Ruft an", 13f, Ui.c.mut)), 0, if (name.h > 0) name.h else WRAP, 1f)
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)
             add(callBtn(context, false, 50, 24f, "Ablehnen") { act(A.DECLINE, null) }, 50, 50, l = 10)
@@ -442,8 +423,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         pad(14, 14, 14, 14)
         add(row(context) {
             add(Avatar(context, 48f, 18f).set(v.p), r = 12)
-            val st = text(context, "", 14f, Ui.c.okt)
-            live.add { st.text = statusOf(it); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
+            val st = text(context, "", 13f, Ui.c.okt)
+            live.add { st.text = statusOf(it).replace("Pausiert", "Pause"); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
             add(who(st), 0, if (name.h > 0) name.h else WRAP, 1f)
             add(iconBtn(context, I.up, 44, 20f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
             add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8, r = dodge)
