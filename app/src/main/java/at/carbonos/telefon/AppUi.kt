@@ -71,6 +71,11 @@ interface Host {
     /** null = alles eingerichtet */
     fun setup(): List<Step>
     fun voicemail()
+    /** Ist die Bedienungshilfe für „Ganz oben in der Notch“ eingeschaltet? */
+    fun notchOn(): Boolean
+    fun notchOpen()
+    fun notchHelp()
+    fun notchNever()
     val version: String
     fun testSecs(): Int
     fun test(kind: Int, secs: Int)
@@ -771,7 +776,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             val f = FrameLayout(context)
             fun draw() {
                 f.removeAllViews()
-                f.put(segment(context, a, b, h.flag(k, true)) { h.setFlag(k, it); draw() })
+                f.put(segment(context, a, b, h.flag(k, true)) { h.setFlag(k, it); draw(); if (k == "notch" && it && !h.notchOn()) askNotch() })
             }
             draw()
             add(f, MATCH, 50, b = 20)
@@ -813,6 +818,26 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         up.tap("Nach Updates suchen", false) { h.update { state.text = it } }
         add(up, MATCH, 64)
     }
+
+    private var asking = false
+
+    /** Android hat für diese Erlaubnis kein eigenes Fenster, deshalb erklärt und öffnet die App den Schalter selbst. */
+    fun askNotch() {
+        if (over.childCount > 0) return
+        sheet("Anrufe ganz oben zeigen", col(context) {
+            add(say("Damit der Anruf die Statusleiste verdeckt, braucht die App deine Erlaubnis als Bedienungshilfe. Sie liest dabei nichts mit."), MATCH, b = 12)
+            add(say("Tippe gleich auf „Telefon: Ganz oben in der Notch“ und schalte es ein."), MATCH, b = 16)
+            add(pill(context, "Jetzt erlauben", 17f, fill = c.ac, stroke = 0, color = c.aci, w = 500) { h.notchOpen() }, MATCH, 52, b = 12)
+            add(rows(context, listOf(
+                Item("Schalter ist grau oder gesperrt", I.info) { h.notchHelp() },
+                Item("Nicht mehr fragen", I.block) { h.notchNever(); close() }
+            ), true), MATCH)
+        })
+        asking = true
+    }
+
+    /** Nach dem Einschalten schließt sich die Frage von selbst. */
+    fun notchDone() { if (asking && over.childCount > 0) close(); asking = false }
 
     private fun testSheet() = sheet("Testanruf", col(context) {
         add(say("Niemand wird wirklich angerufen. Sperr das Handy in der Zwischenzeit oder öffne eine andere App."), MATCH, b = 14)
@@ -941,6 +966,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         h.hideKeyboard(over)
         over.removeAllViews()
         over.isClickable = false
+        asking = false
     }
 
     private fun sheet(title: String, body: View) {

@@ -3,6 +3,7 @@ package at.carbonos.telefon
 import android.Manifest
 import android.app.Activity
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
@@ -18,6 +19,7 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import java.util.concurrent.Executors
 
 class MainActivity : Activity(), Host {
@@ -97,7 +99,9 @@ class MainActivity : Activity(), Host {
                 contacts = c
                 logs = l
                 view.refresh()
+                val plain = pending?.action.let { it == null || it == Intent.ACTION_MAIN }
                 handle()
+                if (plain) maybeAskNotch()
             }
         }
     }
@@ -152,9 +156,7 @@ class MainActivity : Activity(), Host {
         })
         if (Build.VERSION.SDK_INT >= 33) add(Step("Mitteilungen", "Für den Sperrbildschirm und Erinnerungen.", has("android.permission.POST_NOTIFICATIONS")) { ask("android.permission.POST_NOTIFICATIONS") })
         add(Step("Geräte in der Nähe", "Freiwillig. Zeigt Kopfhörer und Auto beim Umschalten mit Namen.", has("android.permission.BLUETOOTH_CONNECT"), true) { ask("android.permission.BLUETOOTH_CONNECT") })
-        add(Step("Ganz oben in der Notch", "Freiwillig. Damit bleiben auch das laufende Gespräch und die Mini-Leiste rund um die Kamera. Das darf nur eine Bedienungshilfe. Sie liest nichts mit.", NotchService.on != null, true) {
-            Dial.open(this@MainActivity, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
+        add(Step("Ganz oben in der Notch", "Freiwillig. Damit bleiben auch das laufende Gespräch und die Mini-Leiste rund um die Kamera. Das darf nur eine Bedienungshilfe. Sie liest nichts mit.", notchOn(), true) { view.askNotch() })
     }
 
     override fun onRequestPermissionsResult(code: Int, p: Array<String>, r: IntArray) {
@@ -168,7 +170,11 @@ class MainActivity : Activity(), Host {
     override fun onActivityResult(code: Int, res: Int, data: Intent?) {
         super.onActivityResult(code, res, data)
         when (code) {
-            2 -> reload()
+            2 -> {
+                reload()
+                // Gleich nach dem Festlegen den Rest abfragen, statt jeden Punkt einzeln antippen zu lassen.
+                if (isDialer()) ask(*base, *(if (Build.VERSION.SDK_INT >= 33) arrayOf("android.permission.POST_NOTIFICATIONS") else emptyArray()))
+            }
             3 -> data?.data?.let { u ->
                 val done = photoDone
                 io.execute {
@@ -242,6 +248,39 @@ class MainActivity : Activity(), Host {
     override fun setQuick(l: List<String>) { Prefs.quick = l }
     override fun testSecs() = Prefs.testSecs
     override fun test(kind: Int, secs: Int) { Prefs.testSecs = secs; TestCall.plan(this, kind, secs) }
+    private var notchAsked = false
+
+    /** Aus den Einstellungen lesen: der Dienst selbst startet erst kurz nach der App. */
+    override fun notchOn(): Boolean {
+        val me = ComponentName(this, NotchService::class.java)
+        val l = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return l.split(':').any { ComponentName.unflattenFromString(it) == me }
+    }
+
+    override fun notchOpen() {
+        // Springt in der Liste gleich zum richtigen Eintrag und hebt ihn hervor.
+        val key = ComponentName(this, NotchService::class.java).flattenToString()
+        val b = Bundle()
+        b.putString(":settings:fragment_args_key", key)
+        Dial.open(this, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(":settings:fragment_args_key", key).putExtra(":settings:show_fragment_args", b))
+    }
+
+    override fun notchHelp() {
+        Toast.makeText(this, "Oben rechts auf die drei Punkte, dann „Eingeschränkte Einstellungen zulassen“", Toast.LENGTH_LONG).show()
+        Dial.open(this, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
+    override fun notchNever() = Prefs.setFlag("notchNo", true)
+
+    /** Einmal pro Start fragen, erst wenn das Nötigste eingerichtet ist und kein Anruf läuft. */
+    private fun maybeAskNotch() {
+        if (notchOn()) { view.notchDone(); return }
+        if (notchAsked || Prefs.flag("notchNo", false) || !Prefs.flag("notch", true) || !Prefs.flag("popup", true)) return
+        if (!isDialer() || !Settings.canDrawOverlays(this) || Hub.calls.isNotEmpty()) return
+        notchAsked = true
+        view.askNotch()
+    }
+
     override val version get() = BuildConfig.VERSION_NAME
     override fun update(status: (String) -> Unit) = Updater.start(this, status)
     override fun voicemail() { Dial.voicemail(this) }
