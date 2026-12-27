@@ -23,6 +23,8 @@ object Hub {
     var svc: CallService? = null
     var audio: CallAudioState? = null
     var form = Form.NONE
+    /** Ist das Vollbild gerade wirklich zu sehen? */
+    var onScreen = false
     var sheet = ""
     var ended: CallVm? = null
     /** Wurde der letzte Anruf angenommen oder selbst gewählt? Nur dann gibt es „Anruf beendet“. */

@@ -56,6 +56,7 @@ class CallActivity : Activity() {
     override fun onStart() {
         super.onStart()
         visible = true
+        Hub.onScreen = true
         if (Hub.calls.isNotEmpty()) {
             Hub.form = Form.FULL
             Hub.svc?.update()
@@ -67,6 +68,7 @@ class CallActivity : Activity() {
     override fun onStop() {
         super.onStop()
         visible = false
+        Hub.onScreen = false
         Hub.main.removeCallbacks(tick)
         if (!isChangingConfigurations) {
             if (Hub.calls.isEmpty()) { Hub.ended = null; finish() }

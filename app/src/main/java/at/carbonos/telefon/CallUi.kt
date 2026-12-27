@@ -177,7 +177,9 @@ enum class Pop { RING, QUICK, CALL, MINI }
  * cx: Mitte der Kamera von links. r: Rundung der Pop-up-Ecken, passend zur Bildschirmecke.
  * touch: Darf das Pop-up auch auf Höhe der Statusleiste angetippt werden?
  */
-data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean, val cx: Int = 206, val r: Float = 40f) {
+data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean, val cx: Int = 206, val r: Float = 40f, val dot: Int = 0) {
+    // dot: so viel bleibt rechts für Androids Zugriffspunkt (Mikrofon, Kamera, Standort) frei, ab Bildschirmrand.
+
     /** Innenabstand, bei dem runde Knöpfe überall gleich weit von der Rundung weg sind. */
     val pad: Int get() = maxOf(14, Math.ceil((r - 22 - (r - 28) / 1.41421f).toDouble()).toInt())
     /** Höhe der Mini-Leiste: immer etwas größer als die Kamera. */
@@ -293,6 +295,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
 
     /** Steht die Person gerade links neben der Kamera? */
     private var beside = false
+    /** So weit rücken die Knöpfe nach links, damit der Zugriffspunkt frei steht. */
+    private var dodge = 0
     private var name = Name(emptyList(), 17f)
 
     private val ruler = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -322,7 +326,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     /** buttons: Breite der Knöpfe rechts. extra: Höhe einer festen Zeile unter dem Namen (Gesprächszeit). */
     private fun plan(p: Person, m: Pop, n: Notch?) {
         val avatar = if (m == Pop.RING) 54 else 48
-        val buttons = if (m == Pop.RING) 128 else 104
+        val buttons = if (m == Pop.RING) 118 else 104
         val extra = if (m == Pop.RING) 0f else 20f
         val gap = if (n != null) Notch.GAP else 12
         val pad = n?.pad ?: 14
@@ -330,7 +334,9 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         val end = min(Ui.w, 460f) - gap - pad - buttons - 6
         val s = p.name.trim()
         beside = false
-        if (n != null && n.touch && Ui.w <= 460 && end + 6 >= n.cx + n.cam / 2f + 6) {
+        dodge = 0
+        val free = if (n != null) maxOf(0, n.dot - gap - pad) else 0
+        if (n != null && n.touch && Ui.w <= 460 && end - free + 6 >= n.cx + n.cam / 2f + 6) {
             val toCam = n.cx - n.cam / 2f - 8 - x
             val camEnd = n.mid + n.cam.coerceAtMost(60) / 2f + 2
             // Liegt die zweite Zeile unter der Kamera, darf sie bis zu den Knöpfen gehen.
@@ -338,7 +344,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 val lh = size * 1.26f
                 return gap + pad - 2 + maxOf(0f, (avatar - 2 * lh - extra) / 2) + lh >= camEnd
             }
-            arrange(s, { _, _ -> toCam }, { if (below(it)) end - x else toCam })?.let { beside = true; name = it; return }
+            arrange(s, { _, _ -> toCam }, { if (below(it)) end - free - x else toCam })?.let { beside = true; dodge = free; name = it; return }
         }
         name = arrange(s, { _, _ -> end - x }, { end - x }) ?: Name(listOf(s), 15f)
     }
@@ -359,8 +365,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 }, 0, WRAP, 1f)
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)
-            add(callBtn(context, false, 54, 26f, "Ablehnen") { act(A.DECLINE, null) }, 54, 54, l = 10)
-            add(callBtn(context, true, 54, 26f, "Annehmen") { act(A.ACCEPT, null) }, 54, 54, l = 10)
+            add(callBtn(context, false, 50, 24f, "Ablehnen") { act(A.DECLINE, null) }, 50, 50, l = 10)
+            add(callBtn(context, true, 50, 24f, "Annehmen") { act(A.ACCEPT, null) }, 50, 50, l = 8, r = dodge)
         }, MATCH)
         add(row(context) {
             add(btn("Nachricht", I.msg) { act(A.SHEET, "quick") }, 0, 44, 1f)
@@ -390,7 +396,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 live.add { st.text = statusOf(it); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
             }, 0, WRAP, 1f)
             add(iconBtn(context, I.up, 44, 20f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
-            add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8)
+            add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8, r = dodge)
         }, MATCH)
         // Nur das Übliche. Tasten, Notiz, zweiter Anruf usw. gibt es im Vollbild.
         add(row(context, Gravity.TOP) {

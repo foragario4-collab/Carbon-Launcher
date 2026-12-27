@@ -103,6 +103,7 @@ class CallService : InCallService() {
         nm.cancel(2)
         unregisterReceiver(screen)
         Hub.main.removeCallbacks(tick)
+        Hub.main.removeCallbacks(check)
         if (Hub.svc === this) Hub.svc = null
         Hub.changed()
         super.onDestroy()
@@ -174,15 +175,36 @@ class CallService : InCallService() {
         cut?.cutoutPath?.computeBounds(b, true)
         if (b.isEmpty || b.top > bar || b.width() > w * 0.6f) b.set(rect)
         val touch = NotchService.on != null
+        val dot = dotRoom(w)
         // Keine Kamera oder ganz in der Ecke: trotzdem ganz oben, Inhalt darunter.
-        if (b.isEmpty || abs(b.centerX() - w / 2f) > w / 4f) return Notch(d(bar.toFloat()), 200, d(bar / 2f), touch, width / 2, r)
+        if (b.isEmpty || abs(b.centerX() - w / 2f) > w / 4f) return Notch(d(bar.toFloat()), 200, d(bar / 2f), touch, width / 2, r, dot)
         val mid = if (b.top > dp(2)) b.centerY() else bar / 2f
-        return Notch(d(bar.toFloat()), d(b.width()).coerceIn(16, 200), d(mid), touch, d(b.centerX()), r)
+        return Notch(d(bar.toFloat()), d(b.width()).coerceIn(16, 200), d(mid), touch, d(b.centerX()), r, dot)
+    }
+
+    /** Wo der Zugriffspunkt (Mikrofon, Kamera, Standort) sitzt, sagt Android selbst. Er lässt sich nicht ausblenden. */
+    private fun dotRoom(w: Int): Int {
+        val right = try {
+            val d = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            createDisplayContext(d).createWindowContext(LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                .getSystemService(WindowManager::class.java).currentWindowMetrics.windowInsets.privacyIndicatorBounds?.right
+        } catch (e: Exception) { null }
+        val edge = if (right != null && right > w / 2) ((w - right) / Ui.d).toInt() else 28
+        return edge.coerceIn(0, 44) + 16
+    }
+
+    /** Ging das Vollbild trotz Aufforderung nicht auf? Nur dann hilft die laute Android-Mitteilung nach. */
+    private var stuck = false
+    private val check = Runnable {
+        if (!Hub.onScreen && Hub.ringing != null) { stuck = true; update() }
     }
 
     fun full() {
         Hub.form = Form.FULL
         hidePop()
+        stuck = false
+        Hub.main.removeCallbacks(check)
+        Hub.main.postDelayed(check, 1500)
         try { startActivity(CallActivity.intent(this)) } catch (e: Exception) { }
         Hub.changed()
     }
@@ -324,7 +346,7 @@ class CallService : InCallService() {
             return
         }
         val ring = v.phase == Phase.RING
-        val loud = ring && Hub.form == Form.FULL && locked()
+        val loud = ring && stuck && !Hub.onScreen && Hub.form == Form.FULL && locked()
         val k = "${v.p.name}|${v.phase}|${v.since}|$loud"
         if (k == shown) return
         shown = k
