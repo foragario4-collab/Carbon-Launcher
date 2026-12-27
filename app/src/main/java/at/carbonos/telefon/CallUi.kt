@@ -2,9 +2,13 @@ package at.carbonos.telefon
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
@@ -63,13 +67,24 @@ fun statusOf(v: CallVm): String {
     }
 }
 
-/** Zeichnet den weichen Schatten hinter seinem ersten Kind. */
-class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f) : FrameLayout(ctx) {
+/**
+ * Gibt seinem ersten Kind Tiefe: weicher Schatten, Lichtkante wie bei Glas und innen eine leichte Wölbung.
+ * glow: Beim Klingeln läuft ein Lichtschein in dieser Farbe um den Rand (0 = keiner).
+ */
+class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false) : FrameLayout(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val q = RectF()
+    private val e = RectF()
+    private val turn = Matrix()
     private val fill = Ui.c.pop
     private val dark = Ui.c.shadow
+    private val night = Ui.c.dark
+    private val t0 = System.nanoTime()
+    private var edge: LinearGradient? = null
+    private var sweep: SweepGradient? = null
+    private var bulge: LinearGradient? = null
+    private var rad = 0f
 
     init {
         setWillNotDraw(false)
@@ -77,19 +92,79 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f)
         clipChildren = false
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val c = getChildAt(0) ?: return
-        if (blur == 0f || c.scaleX != 1f) return
-        q.set(c.left.toFloat(), c.top.toFloat(), c.right.toFloat(), c.bottom.toFloat())
-        val rad = min(px(r), min(q.width(), q.height()) / 2)
+    private fun prepare(c: View) {
+        val l = c.left.toFloat(); val t = c.top.toFloat(); val rr = c.right.toFloat(); val b = c.bottom.toFloat()
+        if (edge != null && q.left == l && q.top == t && q.right == rr && q.bottom == b) return
+        q.set(l, t, rr, b)
+        rad = min(px(r), min(q.width(), q.height()) / 2)
         path.reset()
         path.addRoundRect(q, rad, rad, Path.Direction.CW)
-        canvas.save()
-        canvas.clipOutPath(path)
-        p.color = fill
-        p.setShadowLayer(px(blur), 0f, px(blur * 0.4f), dark)
-        canvas.drawPath(path, p)
-        canvas.restore()
+        val w = 0xFFFFFF
+        edge = LinearGradient(q.left, q.top, q.left + q.width() * 0.75f, q.bottom,
+            intArrayOf(alpha(w, if (night) 0x8C else 0xFF), alpha(w, if (night) 0x2B else 0xB0), alpha(w, if (night) 0x24 else 0x90), alpha(w, if (night) 0xB8 else 0xFF)),
+            floatArrayOf(0f, 0.35f, 0.6f, 1f), Shader.TileMode.CLAMP)
+        bulge = LinearGradient(0f, q.top, 0f, q.bottom, alpha(w, 0x02), alpha(w, 0x0B), Shader.TileMode.CLAMP)
+        if (glow != 0) {
+            val g = glow and 0xFFFFFF
+            sweep = SweepGradient(q.width() / 2 + q.left, q.height() / 2 + q.top,
+                intArrayOf(alpha(g, 0x30), alpha(g, 0xFF), alpha(w, 0xFF), alpha(g, 0xFF), alpha(g, 0x30), alpha(g, 0xC0), alpha(g, 0x30)),
+                floatArrayOf(0f, 0.12f, 0.2f, 0.28f, 0.45f, 0.7f, 1f))
+        }
+    }
+
+    private fun ring(canvas: Canvas, inset: Float, width: Float) {
+        e.set(q.left + inset, q.top + inset, q.right - inset, q.bottom - inset)
+        val k = maxOf(0f, rad - inset)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = width
+        canvas.drawRoundRect(e, k, k, p)
+    }
+
+    private fun secs() = if (moving) (System.nanoTime() - t0) / 1e9 else 0.6
+
+    override fun onDraw(canvas: Canvas) {
+        val c = getChildAt(0) ?: return
+        if (c.scaleX != 1f) { if (moving && glow != 0) postInvalidateOnAnimation(); return }
+        prepare(c)
+        // Ohne Ausschneiden: die Fläche deckt die Mitte ab, so bleiben die Rundungen glatt.
+        if (blur > 0f) {
+            p.style = Paint.Style.FILL
+            p.color = fill
+            p.setShadowLayer(px(blur), 0f, px(blur * 0.4f), dark)
+            canvas.drawPath(path, p)
+            p.clearShadowLayer()
+        }
+        if (glow != 0) {
+            // Atmender Schein nach außen, aus wenigen weichen Ringen.
+            val a = 0.75 + 0.25 * kotlin.math.sin(secs() * 3.2)
+            for (i in 1..9) {
+                p.color = alpha(glow, (a * 34 * (1 - i / 10.0)).toInt())
+                ring(canvas, 0f, px(i * 3.2f))
+            }
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val c = getChildAt(0) ?: return
+        if (c.scaleX != 1f || edge == null) return
+        p.color = 0xFFFFFFFF.toInt()
+        if (night) {
+            // Ringe liegen komplett innen, bis knapp an den Rand.
+            p.shader = bulge
+            for (i in 1..5) ring(canvas, px(i * 1.25f + 0.5f), px(i * 2.5f))
+        }
+        p.shader = edge
+        ring(canvas, px(0.75f), px(1.5f))
+        val s = sweep
+        if (s != null) {
+            turn.setRotate((secs() * 110 % 360).toFloat(), q.left + q.width() / 2, q.top + q.height() / 2)
+            s.setLocalMatrix(turn)
+            p.shader = s
+            ring(canvas, px(1f), px(2f))
+        }
+        p.shader = null
+        if (moving && glow != 0) postInvalidateOnAnimation()
     }
 }
 
@@ -129,7 +204,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             mode = m
             live.clear()
             removeAllViews()
-            val host = PopHost(context, if (notch != null) 40f else 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f)
+            val host = PopHost(context, if (notch != null) 40f else 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
+                if (m == Pop.RING || m == Pop.QUICK) v.p.color else 0, moving)
             val inside = notch != null && (m != Pop.MINI || notch.touch)
             when {
                 notch == null -> host.pad(12, 6, 12, 32)
@@ -150,7 +226,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 val y = if (beside) 12 else if (notch.touch) notch.mid + 18 else notch.top + 2
                 body.setPadding(body.paddingLeft, dp(y), body.paddingRight, body.paddingBottom)
             }
-            body.background = Shape(Ui.c.pop, if (notch != null) 0 else Ui.c.popSt, if (notch != null) 40f else 36f)
+            body.background = Shape(Ui.c.pop, 0, if (notch != null) 40f else 36f, low = if (m == Pop.MINI) 0 else Ui.c.popLow)
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
             put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
@@ -564,11 +640,11 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
     /* ---------- Karten und Menüs über dem Gespräch ---------- */
 
     private fun secondCall(p: Person) {
-        val host = PopHost(context, 36f)
+        val host = PopHost(context, 36f, 20f, p.color, true)
         host.pad(12, 6, 12, 32)
         host.put(col(context) {
             pad(16, 16, 16, 12)
-            background = Shape(Ui.c.pop, Ui.c.popSt, 36f)
+            background = Shape(Ui.c.pop, 0, 36f, low = Ui.c.popLow)
             isClickable = true
             add(row(context) {
                 add(Avatar(context, 52f, 19f).set(p), r = 12)

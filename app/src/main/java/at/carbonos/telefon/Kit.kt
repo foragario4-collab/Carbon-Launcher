@@ -57,6 +57,8 @@ class Colors(val dark: Boolean, island: Boolean = false) {
     val hair = p(0x14FFFFFF, 0x1A2A2722)
     /** In der Notch reines Schwarz, damit die Kamera unsichtbar darin verschwindet. */
     val pop = if (island) 0xFF000000.toInt() else p(0xFF191A1D, 0xFFF6F2EA)
+    /** Unterer, hellerer Ton der Pop-up-Fläche. */
+    val popLow = if (island) 0xFF1C1F25.toInt() else p(0xFF26292F, 0xFFFFFFFF)
     val popSt = p(0x26FFFFFF, 0x1F2A2722)
     val inPop = p(0x14FFFFFF, 0xCCFFFFFF)
     val inPopSt = p(0x1FFFFFFF, 0x1F2A2722)
@@ -170,7 +172,7 @@ fun field(ctx: Context, hint: String, value: String, type: Int, lines: Int = 1):
 /* ---------- Flächen ---------- */
 
 /** Runde Fläche mit feinem Rand. up/down: Zeile einer Gruppe, die nach oben/unten weitergeht. */
-class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = false, val down: Boolean = false) : Drawable() {
+class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = false, val down: Boolean = false, val low: Int = 0) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val q = RectF()
     override fun draw(canvas: Canvas) {
@@ -186,7 +188,10 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
         if (fill != 0) {
             p.style = Paint.Style.FILL
             p.color = fill
+            // Nach unten etwas heller: gibt der Fläche Tiefe.
+            if (low != 0) p.shader = LinearGradient(0f, q.top + q.height() * 0.35f, 0f, q.bottom, fill, low, Shader.TileMode.CLAMP)
             canvas.drawRoundRect(q, rad, rad, p)
+            p.shader = null
         }
         if (stroke != 0) {
             p.style = Paint.Style.STROKE

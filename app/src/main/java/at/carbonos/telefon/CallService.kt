@@ -232,7 +232,7 @@ class CallService : InCallService() {
             val helper = NotchService.on.takeIf { n != null }
             val wm = (helper ?: this).getSystemService(WindowManager::class.java)
             hiding = hides(helper != null, n)
-            view = PopView(this, true, if (hiding) n?.copy(touch = true) else n) { a, x -> Hub.act(this, a, x) }
+            view = PopView(this, Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f, if (hiding) n?.copy(touch = true) else n) { a, x -> Hub.act(this, a, x) }
             val p = LayoutParams(w, LayoutParams.WRAP_CONTENT,
                 if (helper != null) LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else LayoutParams.TYPE_APPLICATION_OVERLAY,
                 (if (hiding) 0 else calm) or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
