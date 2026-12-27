@@ -884,11 +884,15 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             close()
             h.test(kind, s)
         }
-        add(rows(context, listOf(
-            Item("Normaler Anruf", I.phone) { go(0) },
-            Item("Unbekannte Nummer", I.info) { go(1) },
-            Item("Zweiter Anruf dazu", I.add) { go(2) }
-        ), true), MATCH)
+        for ((k, pair) in TestCall.kinds.withIndex().chunked(2).withIndex()) add(row(context) {
+            for ((j, it) in pair.withIndex()) add(col(context, Gravity.CENTER_VERTICAL) {
+                pad(14, 0, 10, 0)
+                background = tapShape(c.inPop, c.inPopSt, 22f)
+                add(text(context, it.value.first, 16f, w = 500), MATCH)
+                add(text(context, it.value.second.name, 13f, c.mut), MATCH, t = 3)
+                tap("Testanruf: ${it.value.first}", false) { go(it.index) }
+            }, 0, 60, 1f, l = if (j == 0) 0 else 8)
+        }, MATCH, t = if (k == 0) 0 else 8)
         val r = Math.round(Ui.cornerTop)
         add(text(context, if (r > 0) "Erkannte Ecken dieses Handys: $r dp oben, ${Math.round(Ui.cornerBottom)} dp unten" else "Dieses Handy meldet keine runden Ecken", 13f, c.mut, center = true, lines = 2), MATCH, t = 12)
     })

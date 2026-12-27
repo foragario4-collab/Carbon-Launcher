@@ -188,6 +188,35 @@ data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean, v
     companion object { const val GAP = 6 }
 }
 
+/** Versteht, was in einem Namen zusammengehört. */
+object Naming {
+    private val tied = setOf("von", "vom", "van", "de", "der", "den", "di", "da", "del", "la", "le", "el", "al", "bin", "ibn", "zu", "zum", "zur", "und", "u.", "&", "+", "-", "st.")
+    private val title = setOf("dr.", "dr", "prof.", "prof", "mag.", "mag", "ing.", "dipl.-ing.", "di", "med.", "univ.", "herr", "frau", "fr.", "hr.", "familie", "fam.")
+    private val tail = setOf("gmbh", "kg", "ag", "og", "eu", "e.u.", "jun.", "sen.", "jr.", "sr.", "bsc", "msc", "ma", "mba", "gesmbh")
+
+    /** Nummern und Hinweise wie „Unterdrückte Nummer“ gehören immer in eine Zeile. */
+    fun whole(p: Person) = p.name.none { it.isLetter() } || !p.known && (p.name.startsWith("Unterdrückt") || p.name.contains("Nummer"))
+
+    fun cuts(p: Person): List<Pair<String, String>> {
+        val w = p.name.split(' ').filter { it.isNotEmpty() }
+        if (whole(p) || w.size < 2) return emptyList()
+        return (1 until w.size).map { w.take(it).joinToString(" ") to w.drop(it).joinToString(" ") }
+    }
+
+    /** Wie unnatürlich ist diese Trennung? 0 = Vorname / Nachname. */
+    fun cost(a: String, b: String): Float {
+        val x = a.lowercase().split(' ')
+        val y = b.lowercase().split(' ')
+        var c = 0f
+        if (x.last() in tied) c += 500
+        if (y.all { it in tail } || y[0] in tail) c += 200
+        if (x.all { it in title }) c += 60
+        // „Eva Maria / Huber“ vor „Eva / Maria Huber“, „Anna / van der Berg“ bleibt beisammen.
+        c += 25 * y.dropLast(1).count { it !in tied && it !in tail }.let { if (y.last() in tail) it - 1 else it }.coerceAtLeast(0)
+        return c
+    }
+}
+
 /** Inhalt des Pop-ups. Baut sich nur neu auf, wenn die Form wechselt. */
 class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = null, private val act: Act) : FrameLayout(ctx) {
     private var key: Any? = null
@@ -290,8 +319,12 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
 
     override fun onTouchEvent(e: MotionEvent) = false
 
-    /** Fertig berechnete Namenszeilen. */
-    private class Name(val lines: List<String>, val size: Float)
+    /**
+     * Fertig berechneter Platz für den Namen.
+     * above: Der Zusatz (oder die Gesprächszeit) steht oben neben der Kamera, der Name ungeteilt darunter.
+     * h: feste Höhe, damit die letzte Zeile sicher unter der Kamera beginnt. 0 = normal mittig.
+     */
+    private class Name(val lines: List<String>, val size: Float, val above: Boolean = false, val h: Int = 0)
 
     /** Steht die Person gerade links neben der Kamera? */
     private var beside = false
@@ -307,46 +340,64 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     }
 
     /**
-     * Sucht die größte Schrift, bei der der Name passt: erst in einer Zeile, sonst auf zwei Zeilen verteilt.
-     * first/second sagen, wie breit eine Zeile sein darf (Platz bis zur Kamera oder bis zu den Knöpfen).
+     * Entscheidet wie ein Mensch, der den Anruf sieht:
+     * 1. Passt alles in eine Zeile neben die Kamera, bleibt es eine Zeile.
+     * 2. Echte Namen teilen sich an einer sinnvollen Stelle (Max / Mustermann).
+     * 3. Nummern und einzelne Wörter werden nie geteilt. Sie stehen ganz unter der Kamera, der Zusatz darüber.
+     * 4. Geht nichts davon, rutscht die ganze Zeile unter die Kamera.
      */
-    private fun arrange(s: String, first: (Float, Boolean) -> Float, second: (Float) -> Float): Name? {
-        val w = s.split(' ').filter { it.isNotEmpty() }
-        for (size in floatArrayOf(17f, 16f, 15f, 14f)) {
-            if (wide(s, size) <= first(size, false)) return Name(listOf(s), size)
-            // Alle Trennstellen probieren, die ausgewogenste gewinnt.
-            val best = (1 until w.size).map { w.take(it).joinToString(" ") to w.drop(it).joinToString(" ") }
-                .filter { (a, b) -> wide(a, size) <= first(size, true) && wide(b, size) <= second(size) }
-                .minByOrNull { (a, b) -> maxOf(wide(a, size), wide(b, size)) }
-            if (best != null) return Name(listOf(best.first, best.second), size)
-        }
-        return null
-    }
-
-    /** buttons: Breite der Knöpfe rechts. extra: Höhe einer festen Zeile unter dem Namen (Gesprächszeit). */
     private fun plan(p: Person, m: Pop, n: Notch?) {
-        val avatar = if (m == Pop.RING) 54 else 48
-        val buttons = if (m == Pop.RING) 118 else 104
-        val extra = if (m == Pop.RING) 0f else 20f
+        val ring = m == Pop.RING
+        val avatar = if (ring) 54 else 48
+        val buttons = if (ring) 118 else 104
         val gap = if (n != null) Notch.GAP else 12
         val pad = n?.pad ?: 14
         val x = gap + pad + avatar + 12f
         val end = min(Ui.w, 460f) - gap - pad - buttons - 6
         val s = p.name.trim()
+        val cuts = Naming.cuts(p).map { (a, b) -> Triple(a, b, Naming.cost(a, b)) }
+        fun cut(size: Float, ok: (String, String) -> Boolean) = cuts.filter { ok(it.first, it.second) }
+            .minByOrNull { maxOf(wide(it.first, size), wide(it.second, size)) + it.third }
         beside = false
         dodge = 0
         val free = if (n != null) maxOf(0, n.dot - gap - pad) else 0
         if (n != null && n.touch && Ui.w <= 460 && end - free + 6 >= n.cx + n.cam / 2f + 6) {
             val toCam = n.cx - n.cam / 2f - 8 - x
+            val full = end - free - x
+            val top = gap + pad - 2f
             val camEnd = n.mid + n.cam.coerceAtMost(60) / 2f + 2
-            // Liegt die zweite Zeile unter der Kamera, darf sie bis zu den Knöpfen gehen.
-            fun below(size: Float): Boolean {
-                val lh = size * 1.26f
-                return gap + pad - 2 + maxOf(0f, (avatar - 2 * lh - extra) / 2) + lh >= camEnd
+            // Nötige Höhe, damit die zweite Zeile unter der Kamera beginnt. null = ginge nur mit einem Loch im Layout.
+            fun room(first: Float, second: Float, tail: Float): Int? {
+                val mid = top + (avatar - first - 2 - second - tail) / 2 + first + 2
+                if (mid >= camEnd) return 0
+                val h = maxOf(avatar.toFloat(), camEnd - top + second + tail)
+                return if (h <= avatar + 14) Math.ceil(h.toDouble()).toInt() else null
             }
-            arrange(s, { _, _ -> toCam }, { if (below(it)) end - free - x else toCam })?.let { beside = true; dodge = free; name = it; return }
+            fun take(x: Name) { beside = true; dodge = free; name = x }
+            for (z in floatArrayOf(17f, 16f, 15f)) if (wide(s, z) <= toCam) return take(Name(listOf(s), z))
+            for (z in floatArrayOf(17f, 16f, 15f)) {
+                val h = room(z * 1.26f, z * 1.26f, if (ring) 0f else 20f)
+                cut(z) { a, b -> wide(a, z) <= toCam && wide(b, z) <= toCam }?.let { return take(Name(listOf(it.first, it.second), z)) }
+                if (h != null) cut(z) { a, b -> wide(a, z) <= toCam && wide(b, z) <= full }?.let { return take(Name(listOf(it.first, it.second), z, h = h)) }
+            }
+            for (z in floatArrayOf(17f, 16f, 15f, 14f)) {
+                val h = room(18f, z * 1.26f, 0f)
+                if (h != null && wide(s, z) <= full) return take(Name(listOf(s), z, true, h))
+            }
+            val h = room(18f, 18f, if (ring) 0f else 20f)
+            if (h != null) cut(14f) { a, b -> wide(a, 14f) <= toCam && wide(b, 14f) <= full }?.let { return take(Name(listOf(it.first, it.second), 14f, h = h)) }
         }
-        name = arrange(s, { _, _ -> end - x }, { end - x }) ?: Name(listOf(s), 15f)
+        val w = end - x
+        name = floatArrayOf(17f, 16f, 15f).firstOrNull { wide(s, it) <= w }?.let { Name(listOf(s), it) }
+            ?: listOf(17f, 16f, 15f, 14f).firstNotNullOfOrNull { z -> cut(z) { a, b -> wide(a, z) <= w && wide(b, z) <= w }?.let { Name(listOf(it.first, it.second), z) } }
+            ?: Name(listOf(s), if (wide(s, 14f) <= w) 14f else 13f)
+    }
+
+    /** Name und Zusatz nach dem Plan. small = Zeile für Zusatz oder Gesprächszeit. */
+    private fun who(small: View?) = col(context, if (name.h > 0) Gravity.BOTTOM else Gravity.CENTER_VERTICAL) {
+        if (name.above && small != null) add(small, MATCH, b = 2)
+        for (l in name.lines) add(text(context, l, name.size, w = 500), MATCH)
+        if (!name.above && small != null) add(small, MATCH, t = 2)
     }
 
     private fun btn(s: String, d: String, f: () -> Unit) =
@@ -357,12 +408,14 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         add(row(context) {
             add(row(context) {
                 add(Avatar(context, 54f, 20f).set(v.p), r = 12)
-                add(col(context) {
-                    for (l in name.lines) add(text(context, l, name.size, w = 500), MATCH)
-                    // Bei zwei Namenszeilen fällt der Zusatz weg, sonst wird es zu voll.
-                    val sub = if (!v.p.known) listOf("Unbekannt", if (beside) "" else v.p.label) else listOf(if (beside) "ruft dich an" else "Eingehender Anruf")
-                    if (name.lines.size == 1) add(text(context, sub.filter { it.isNotEmpty() }.joinToString(" · "), 13f, Ui.c.mut), MATCH, t = 2)
-                }, 0, WRAP, 1f)
+                val sub = when {
+                    v.p.name.startsWith("Unterdrückt") -> if (beside) "Anruf" else "Eingehender Anruf"
+                    !v.p.known -> listOf("Unbekannt", if (beside) "" else v.p.label).filter { it.isNotEmpty() }.joinToString(" · ")
+                    name.above -> "Anruf von"
+                    else -> if (beside) "ruft dich an" else "Eingehender Anruf"
+                }
+                // Bei zwei Namenszeilen fällt der Zusatz weg, sonst wird es zu voll.
+                add(who(if (name.lines.size == 1) text(context, sub, 13f, Ui.c.mut) else null), 0, if (name.h > 0) name.h else WRAP, 1f)
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)
             add(callBtn(context, false, 50, 24f, "Ablehnen") { act(A.DECLINE, null) }, 50, 50, l = 10)
@@ -389,12 +442,9 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         pad(14, 14, 14, 14)
         add(row(context) {
             add(Avatar(context, 48f, 18f).set(v.p), r = 12)
-            add(col(context) {
-                for (l in name.lines) add(text(context, l, name.size, w = 500), MATCH)
-                val st = text(context, "", 14f, Ui.c.okt)
-                add(st, MATCH, t = 2)
-                live.add { st.text = statusOf(it); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
-            }, 0, WRAP, 1f)
+            val st = text(context, "", 14f, Ui.c.okt)
+            live.add { st.text = statusOf(it); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
+            add(who(st), 0, if (name.h > 0) name.h else WRAP, 1f)
             add(iconBtn(context, I.up, 44, 20f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
             add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8, r = dodge)
         }, MATCH)
@@ -573,8 +623,15 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         l.add(st, MATCH)
         live.add { st.text = if (it.phase == Phase.RING) listOf("Eingehender Anruf", it.p.label).filter { s -> s.isNotEmpty() }.joinToString(" · ") else statusOf(it) }
         val len = v.p.name.length
-        val fs = if (len > 24) size * 0.62f else if (len > 16) size * 0.78f else size
-        l.add(text(context, v.p.name, fs, w = 300, center = true, lines = 2), MATCH, t = 6)
+        var fs = if (len > 24) size * 0.62f else if (len > 16) size * 0.78f else size
+        // Eine Nummer bleibt in einer Zeile, und kein Wort bricht mittendrin um.
+        val one = Naming.whole(v.p)
+        val ruler = Paint(Paint.ANTI_ALIAS_FLAG)
+        ruler.typeface = Ui.light
+        ruler.textSize = px(100f)
+        val w = (if (one) listOf(v.p.name) else v.p.name.split(' ')).maxOf { ruler.measureText(it) } / Ui.d
+        if (w > 0) fs = min(fs, (Ui.w - 48) / w * 100f)
+        l.add(text(context, v.p.name, fs, w = 300, center = true, lines = if (one) 1 else 2), MATCH, t = 6)
     }
 
     private fun ring(v: CallVm) = FrameLayout(context).apply {

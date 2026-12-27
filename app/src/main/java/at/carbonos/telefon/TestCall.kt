@@ -64,11 +64,19 @@ object TestCall {
         }
     }
 
-    fun person(c: Call): Person = when (Hub.numberOf(c)) {
-        "anruf1" -> Person("Unbekannte Nummer", "", "Test", known = false)
-        "anruf2" -> Person("Erika Musterfrau", "", "Testanruf")
-        else -> Person("Max Mustermann", "", "Testanruf")
-    }
+    /** Auswahl im Testanruf: Titel und wer anruft. */
+    val kinds = listOf(
+        "Normaler Name" to Person("Max Mustermann", "", "Testanruf"),
+        "Kurzer Name" to Person("Mama", "", "Testanruf"),
+        "Langer Name" to Person("Alexandra Hohensteiner", "", "Testanruf"),
+        "Sehr langer Name" to Person("Dr. Eva-Maria Schönberger-Huber", "", "Testanruf"),
+        "Firma" to Person("Installateur Berger GmbH", "", "Testanruf"),
+        "Nummer" to Person("+43 660 5550142", "", known = false),
+        "Ohne Nummer" to Person("Unterdrückte Nummer", "", known = false),
+        "Zweiter Anruf" to Person("Erika Musterfrau", "", "Testanruf")
+    )
+
+    fun person(c: Call): Person = kinds.getOrElse(Hub.numberOf(c).removePrefix("anruf").toIntOrNull() ?: 0) { kinds[0] }.second
 
     /* Android klingelt bei Testanrufen nicht selbst. */
     private var tone: Ringtone? = null
