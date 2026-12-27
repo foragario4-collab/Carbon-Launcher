@@ -37,7 +37,7 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 
 /** Farben aus dem Carbon-OS-Design-System. */
-class Colors(val dark: Boolean) {
+class Colors(val dark: Boolean, island: Boolean = false) {
     private fun p(d: Long, h: Long) = (if (dark) d else h).toInt()
     val bg = p(0xFF0D0E10, 0xFFECE6DA)
     val ink = p(0xFFF2F2F4, 0xFF2A2722)
@@ -55,7 +55,8 @@ class Colors(val dark: Boolean) {
     val thick = p(0x24FFFFFF, 0xC7FFFFFF)
     val st = p(0x1FFFFFFF, 0xD9FFFFFF)
     val hair = p(0x14FFFFFF, 0x1A2A2722)
-    val pop = p(0xFF191A1D, 0xFFF6F2EA)
+    /** In der Notch reines Schwarz, damit die Kamera unsichtbar darin verschwindet. */
+    val pop = if (island) 0xFF000000.toInt() else p(0xFF191A1D, 0xFFF6F2EA)
     val popSt = p(0x26FFFFFF, 0x1F2A2722)
     val inPop = p(0x14FFFFFF, 0xCCFFFFFF)
     val inPopSt = p(0x1FFFFFFF, 0x1F2A2722)
@@ -78,6 +79,14 @@ object Ui {
     var light: Typeface = Typeface.DEFAULT
     var reg: Typeface = Typeface.DEFAULT
     var med: Typeface = Typeface.DEFAULT
+    private val black = Colors(true, true)
+
+    /** Baut etwas in den Farben der Notch, egal ob das Handy hell oder dunkel ist. */
+    fun island(on: Boolean, f: () -> Unit) {
+        val old = c
+        if (on) c = black
+        try { f() } finally { c = old }
+    }
 }
 
 const val MATCH = -1
@@ -388,6 +397,7 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
     private var who: Person? = null
     private var shader: BitmapShader? = null
     private val m = Matrix()
+    private val col = Ui.c
     var icon: Path? = null
     var dim = 1f
         set(v) { field = v; invalidate() }
@@ -412,6 +422,7 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
 
     override fun onDraw(canvas: Canvas) {
         val w = who ?: return
+        val tone = col.tint(w.tint)
         val k = width / (size + 2 * ring)
         val c = width / 2f
         val r = size / 2 * k
@@ -419,9 +430,9 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
         p.style = Paint.Style.FILL
         p.shader = null
         if (ring > 0) {
-            p.color = alpha(w.color, 0x14)
+            p.color = alpha(tone, 0x14)
             canvas.drawCircle(c, c, r + ring * k, p)
-            p.color = alpha(w.color, 0x2E)
+            p.color = alpha(tone, 0x2E)
             canvas.drawCircle(c, c, r + ring * 0.44f * k, p)
         }
         val s = shader
@@ -436,12 +447,12 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
             canvas.drawCircle(c, c, r, p)
             p.shader = null
         } else {
-            p.color = alpha(w.color, a)
+            p.color = alpha(tone, a)
             canvas.drawCircle(c, c, r, p)
         }
         val ic = icon
         if (ic != null) {
-            p.color = if (ph != null) Ui.c.white else Ui.c.onTint
+            p.color = if (ph != null) col.white else col.onTint
             p.style = Paint.Style.STROKE
             p.strokeCap = Paint.Cap.ROUND
             p.strokeWidth = 1.8f
@@ -453,7 +464,7 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
             canvas.drawPath(ic, p)
             canvas.restore()
         } else if (ph == null) {
-            p.color = Ui.c.onTint
+            p.color = col.onTint
             p.typeface = if (font >= 40) Ui.light else Ui.reg
             p.textSize = font * k
             p.textAlign = Paint.Align.CENTER
@@ -523,10 +534,11 @@ class Waves(ctx: Context) : View(ctx) {
 class Bars(ctx: Context, private val moving: Boolean) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val h0 = floatArrayOf(10f, 18f, 22f, 14f, 8f)
+    private val green = Ui.c.okt
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(px(27f).toInt(), px(22f).toInt())
     override fun onDraw(canvas: Canvas) {
-        p.color = Ui.c.okt
+        p.color = green
         val t = System.nanoTime() / 1e9
         for (i in 0..4) {
             val k = if (moving) (0.7 + 0.3 * sin(t * 5 + i * 1.7)).toFloat() else 1f

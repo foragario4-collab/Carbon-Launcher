@@ -18,6 +18,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.os.PowerManager
 import android.os.Vibrator
 import android.provider.Settings
@@ -26,13 +27,16 @@ import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
+import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import kotlin.math.abs
 
 /** Wird vom System gestartet, sobald ein Anruf läuft. */
 class CallService : InCallService() {
     private var pop: PopView? = null
+    private var popWm: WindowManager? = null
     private var near: PowerManager.WakeLock? = null
     private var flashing = false
     private var flat = false
@@ -143,6 +147,21 @@ class CallService : InCallService() {
     fun locked() = keyguard.isKeyguardLocked || !power.isInteractive
     fun overlayOk() = Settings.canDrawOverlays(this)
 
+    /** Kamera-Ausschnitt oben in der Mitte. null = kein passender Ausschnitt oder ausgeschaltet. */
+    private fun notch(): Notch? {
+        if (!Prefs.flag("notch", true)) return null
+        val cut = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.cutout ?: return null
+        val r = cut.boundingRectTop
+        val w = resources.displayMetrics.widthPixels
+        if (r.isEmpty || abs(r.centerX() - w / 2) > w / 10) return null
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val bar = maxOf(cut.safeInsetTop, if (id != 0) resources.getDimensionPixelSize(id) else 0)
+        fun d(v: Int) = (v / Ui.d + 0.5f).toInt()
+        // Manche Geräte melden den Ausschnitt ab der Oberkante, dann sitzt die Kamera mittig in der Statusleiste.
+        val mid = if (r.top > dp(2)) r.centerY() else bar / 2
+        return Notch(d(bar), d(r.width()).coerceIn(24, 120), d(mid), NotchService.on != null)
+    }
+
     fun full() {
         Hub.form = Form.FULL
         hidePop()
@@ -190,16 +209,24 @@ class CallService : InCallService() {
             Hub.form == Form.MINI -> Pop.MINI
             else -> Pop.CALL
         }
-        val wm = getSystemService(WindowManager::class.java)
         val screenW = resources.displayMetrics.widthPixels
         val w = if (mode == Pop.MINI) LayoutParams.WRAP_CONTENT else minOf(screenW, dp(460))
         var view = pop
         if (view == null) {
-            view = PopView(this, true) { a, x -> Hub.act(this, a, x) }
-            val p = LayoutParams(w, LayoutParams.WRAP_CONTENT, LayoutParams.TYPE_APPLICATION_OVERLAY,
+            val n = notch()
+            val helper = NotchService.on.takeIf { n != null }
+            val wm = (helper ?: this).getSystemService(WindowManager::class.java)
+            view = PopView(this, true, n) { a, x -> Hub.act(this, a, x) }
+            val p = LayoutParams(w, LayoutParams.WRAP_CONTENT,
+                if (helper != null) LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else LayoutParams.TYPE_APPLICATION_OVERLAY,
                 LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
             p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             p.title = "Anruf"
+            if (n != null) {
+                p.flags = p.flags or LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                p.setFitInsetsTypes(0)
+                p.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
             view.show(v, mode)
             try { wm.addView(view, p) } catch (e: Exception) {
                 Hub.form = Form.FULL
@@ -207,12 +234,13 @@ class CallService : InCallService() {
                 return
             }
             pop = view
+            popWm = wm
             Hub.main.removeCallbacks(tick)
             Hub.main.post(tick)
         } else {
             view.show(v, mode)
             val p = view.layoutParams as LayoutParams
-            if (p.width != w) { p.width = w; wm.updateViewLayout(view, p) }
+            if (p.width != w) { p.width = w; try { popWm?.updateViewLayout(view, p) } catch (e: Exception) { } }
         }
     }
 
@@ -220,9 +248,10 @@ class CallService : InCallService() {
         val v = pop ?: return
         pop = null
         Hub.main.removeCallbacks(tick)
-        val wm = getSystemService(WindowManager::class.java)
-        v.animate().translationY(-px(240f)).setDuration(220).start()
-        Hub.main.postDelayed({ try { wm.removeViewImmediate(v) } catch (e: Exception) { } }, 230)
+        val wm = popWm
+        popWm = null
+        v.leave()
+        Hub.main.postDelayed({ try { wm?.removeViewImmediate(v) } catch (e: Exception) { } }, 230)
     }
 
     /* ---------- Mitteilung ---------- */

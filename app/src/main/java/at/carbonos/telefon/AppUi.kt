@@ -72,7 +72,7 @@ interface Host {
     fun voicemail()
 }
 
-class Step(val title: String, val sub: String, val done: Boolean, val go: () -> Unit)
+class Step(val title: String, val sub: String, val done: Boolean, val optional: Boolean = false, val go: () -> Unit)
 
 object T9 {
     private val map = HashMap<Char, Char>().apply {
@@ -703,6 +703,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             add(f, MATCH, 50, b = 20)
         }
         choice("Anruf kommt rein als", "Pop-up", "Vollbild", "popup")
+        choice("Pop-up sitzt", "In der Notch", "Darunter", "notch")
         choice("Am Sperrbildschirm annehmen", "Wischen", "Tippen", "swipe")
         val sw = listOf("Unbekannte lautlos" to "unknown", "Vibrieren beim Verbinden" to "buzz", "Blitz bei Anruf" to "flash", "Umdrehen macht lautlos" to "flip")
         for ((i, x) in sw.withIndex()) {
@@ -717,7 +718,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             add(r, MATCH, 56, b = if (i == sw.size - 1) 20 else 0)
         }
         val m = h.remindMinutes()
-        val open = h.setup().count { !it.done }
+        val open = h.setup().count { !it.done && !it.optional }
         add(rows(context, listOf(
             Item("Schnellantworten", value = h.quick().size.toString()) { push { quickEdit() } },
             Item("Erinnern nach", value = span(m)) { remindSheet() },

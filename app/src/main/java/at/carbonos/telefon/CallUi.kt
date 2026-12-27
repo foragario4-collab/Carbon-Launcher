@@ -64,10 +64,12 @@ fun statusOf(v: CallVm): String {
 }
 
 /** Zeichnet den weichen Schatten hinter seinem ersten Kind. */
-class PopHost(ctx: Context, private val r: Float) : FrameLayout(ctx) {
+class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f) : FrameLayout(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val q = RectF()
+    private val fill = Ui.c.pop
+    private val dark = Ui.c.shadow
 
     init {
         setWillNotDraw(false)
@@ -77,14 +79,15 @@ class PopHost(ctx: Context, private val r: Float) : FrameLayout(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         val c = getChildAt(0) ?: return
+        if (blur == 0f || c.scaleX != 1f) return
         q.set(c.left.toFloat(), c.top.toFloat(), c.right.toFloat(), c.bottom.toFloat())
         val rad = min(px(r), min(q.width(), q.height()) / 2)
         path.reset()
         path.addRoundRect(q, rad, rad, Path.Direction.CW)
         canvas.save()
         canvas.clipOutPath(path)
-        p.color = Ui.c.pop
-        p.setShadowLayer(px(20f), 0f, px(8f), Ui.c.shadow)
+        p.color = fill
+        p.setShadowLayer(px(blur), 0f, px(blur * 0.4f), dark)
         canvas.drawPath(path, p)
         canvas.restore()
     }
@@ -94,8 +97,14 @@ class PopHost(ctx: Context, private val r: Float) : FrameLayout(ctx) {
 
 enum class Pop { RING, QUICK, CALL, MINI }
 
+/**
+ * Kamera-Ausschnitt, alles in dp. top: Höhe der Statusleiste, cam: Breite der Kamera, mid: Mitte der Kamera von oben.
+ * touch: Darf das Pop-up auch auf Höhe der Statusleiste angetippt werden?
+ */
+data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean)
+
 /** Inhalt des Pop-ups. Baut sich nur neu auf, wenn die Form wechselt. */
-class PopView(ctx: Context, private val moving: Boolean, private val act: Act) : FrameLayout(ctx) {
+class PopView(ctx: Context, private val moving: Boolean, private val notch: Notch? = null, private val act: Act) : FrameLayout(ctx) {
     private var key: Any? = null
     private val live = ArrayList<(CallVm) -> Unit>()
     private var vm: CallVm? = null
@@ -108,7 +117,9 @@ class PopView(ctx: Context, private val moving: Boolean, private val act: Act) :
         clipToPadding = false
     }
 
-    fun show(v: CallVm, m: Pop) {
+    fun show(v: CallVm, m: Pop) = Ui.island(notch != null) { build(v, m) }
+
+    private fun build(v: CallVm, m: Pop) {
         val k = listOf(m, v.p, v.quick.takeIf { m == Pop.QUICK })
         vm = v
         if (k != key) {
@@ -117,19 +128,35 @@ class PopView(ctx: Context, private val moving: Boolean, private val act: Act) :
             mode = m
             live.clear()
             removeAllViews()
-            val host = PopHost(ctx = context, r = 36f)
-            host.pad(12, 6, 12, 32)
+            val host = PopHost(context, if (notch != null) 40f else 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f)
+            val inside = notch != null && (m != Pop.MINI || notch.touch)
+            when {
+                notch == null -> host.pad(12, 6, 12, 32)
+                m == Pop.MINI && inside -> host.pad(12, maxOf(2, notch.mid - 19), 12, 24)
+                inside -> host.pad(8, 6, 8, 32)
+                else -> host.pad(12, notch.top + 6, 12, 32)
+            }
             val body = when (m) {
                 Pop.RING -> ring(v)
                 Pop.QUICK -> quick(v)
                 Pop.CALL -> call(v)
-                Pop.MINI -> mini(v)
+                Pop.MINI -> if (notch != null && notch.touch) island(v, notch) else mini(v)
             }
-            body.background = Shape(Ui.c.pop, Ui.c.popSt, 36f)
+            // Inhalt beginnt unter der Kamera, die schwarze Fläche reicht bis ganz nach oben.
+            if (notch != null && m != Pop.MINI) body.setPadding(body.paddingLeft, dp(notch.top + 2), body.paddingRight, body.paddingBottom)
+            body.background = Shape(Ui.c.pop, if (notch != null) 0 else Ui.c.popSt, if (notch != null) 40f else 36f)
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
             put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
-            if (first) {
+            if (notch != null) {
+                // Wächst aus der Kamera heraus.
+                body.pivotX = dp(if (m == Pop.MINI) 80 else 190).toFloat()
+                body.pivotY = 0f
+                body.scaleX = if (m == Pop.MINI) 0.7f else 0.4f
+                body.scaleY = if (m == Pop.MINI) 0.8f else 0.25f
+                body.alpha = 0f
+                body.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420).setInterpolator(ease).withEndAction { host.invalidate() }.start()
+            } else if (first) {
                 host.translationY = -px(220f)
                 host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
             } else {
@@ -140,7 +167,15 @@ class PopView(ctx: Context, private val moving: Boolean, private val act: Act) :
         live.forEach { it(v) }
     }
 
-    fun tick() = vm?.let { v -> live.forEach { it(v) } }
+    fun tick() { vm?.let { v -> Ui.island(notch != null) { live.forEach { it(v) } } } }
+
+    /** Zieht sich zurück; danach entfernt der Dienst das Fenster. */
+    fun leave() {
+        if (notch == null) { animate().translationY(-px(240f)).setDuration(220).start(); return }
+        pivotX = width / 2f
+        pivotY = 0f
+        animate().scaleX(0.35f).scaleY(0.2f).alpha(0f).setDuration(220).start()
+    }
 
     /** Wischen: nach oben kleiner, nach unten Vollbild. */
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
@@ -220,6 +255,25 @@ class PopView(ctx: Context, private val moving: Boolean, private val act: Act) :
             for (k in r) add(control(context, k, 58, 25f, 12f, true, live, act), 0, WRAP, 1f)
         }, MATCH, t = if (i == 0) 16 else 12)
         add(pill(context, "Auflegen", 17f, I.phone, 22f, Ui.c.no, 0, Ui.c.white, 500, true, 135f) { act(A.HANG, null) }, MATCH, 52, t = 16)
+    }
+
+    /** Schmale Leiste rund um die Kamera: links die Person, rechts die Zeit. */
+    private fun island(v: CallVm, n: Notch) = row(context) {
+        add(row(context, Gravity.CENTER_VERTICAL or Gravity.LEFT) {
+            pad(5, 0, 0, 0)
+            add(Avatar(context, 28f, 11f).set(v.p))
+        }, 62, 38)
+        add(View(context), n.cam, 1)
+        add(row(context, Gravity.CENTER_VERTICAL or Gravity.RIGHT) {
+            pad(0, 0, 12, 0)
+            val t = text(context, "", 14f, Ui.c.okt, 500)
+            add(t)
+            live.add {
+                t.text = if (it.phase == Phase.DIAL) "Ruft an" else if (it.phase == Phase.HOLD) "Pause" else statusOf(it)
+                t.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.ink2)
+            }
+        }, 62, 38)
+        tap("Anruf mit ${v.p.name} öffnen", false) { act(A.POP, null) }
     }
 
     private fun mini(v: CallVm) = row(context) {

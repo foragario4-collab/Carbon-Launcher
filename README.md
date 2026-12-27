@@ -16,7 +16,8 @@ Die App zeigt „Einrichtung“. Dort der Reihe nach auf **Erlauben** tippen:
 - Telefon, Kontakte, Anrufliste
 - Pop-up über anderen Apps
 - Mitteilungen
-- Geräte in der Nähe (Namen von Kopfhörer und Auto)
+- Geräte in der Nähe (freiwillig: Namen von Kopfhörer und Auto)
+- Mini-Leiste in der Notch (freiwillig: Bedienungshilfe, liest nichts mit)
 
 Blockiert Android einen Punkt mit „Eingeschränkte Einstellung“ oder „Zugriff verweigert“:
 **Einstellungen → Apps → Telefon → drei Punkte oben rechts → Eingeschränkte Einstellungen zulassen**, dann noch einmal versuchen.
