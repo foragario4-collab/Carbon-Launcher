@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -29,6 +30,8 @@ import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.view.Display
 import android.view.Gravity
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import kotlin.math.abs
@@ -37,6 +40,9 @@ import kotlin.math.abs
 class CallService : InCallService() {
     private var pop: PopView? = null
     private var popWm: WindowManager? = null
+    /** Hat Android die Statusleiste trotz Bitte nicht ausgeblendet? */
+    private var barStays = false
+    private var hiding = false
     private var near: PowerManager.WakeLock? = null
     private var flashing = false
     private var flat = false
@@ -152,13 +158,15 @@ class CallService : InCallService() {
     /** Kamera-Ausschnitt oben in der Mitte. null = kein passender Ausschnitt oder ausgeschaltet. */
     private fun notch(): Notch? {
         if (!Prefs.flag("notch", true)) return null
-        val cut = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.cutout ?: return null
-        val r = cut.boundingRectTop
         val w = resources.displayMetrics.widthPixels
-        if (r.isEmpty || abs(r.centerX() - w / 2) > w / 10) return null
+        if (w > resources.displayMetrics.heightPixels) return null
+        val cut = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.cutout
+        val r = cut?.boundingRectTop ?: Rect()
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
-        val bar = maxOf(cut.safeInsetTop, if (id != 0) resources.getDimensionPixelSize(id) else 0)
+        val bar = maxOf(cut?.safeInsetTop ?: 0, if (id != 0) resources.getDimensionPixelSize(id) else 0)
         fun d(v: Int) = (v / Ui.d + 0.5f).toInt()
+        // Kein Ausschnitt gefunden oder Kamera nicht in der Mitte: trotzdem ganz oben, Inhalt unter der Kamera.
+        if (r.isEmpty || abs(r.centerX() - w / 2) > w / 10) return Notch(d(bar), 200, d(bar) / 2, NotchService.on != null)
         // Manche Geräte melden den Ausschnitt ab der Oberkante, dann sitzt die Kamera mittig in der Statusleiste.
         val mid = if (r.top > dp(2)) r.centerY() else bar / 2
         return Notch(d(bar), d(r.width()).coerceIn(24, 120), d(mid), NotchService.on != null)
@@ -212,16 +220,22 @@ class CallService : InCallService() {
             else -> Pop.CALL
         }
         val screenW = resources.displayMetrics.widthPixels
+        // Beim Klingeln übernimmt das Pop-up kurz den Fokus und darf so die Statusleiste ausblenden, ganz ohne Bedienungshilfe.
+        // Im Gespräch nicht, sonst könnte man in anderen Apps nichts mehr eintippen.
+        fun hides(helper: Boolean, n: Notch?) = n != null && !helper && !barStays && (mode == Pop.RING || mode == Pop.QUICK)
+        val calm = LayoutParams.FLAG_NOT_FOCUSABLE
         val w = if (mode == Pop.MINI) LayoutParams.WRAP_CONTENT else minOf(screenW, dp(460))
         var view = pop
         if (view == null) {
+            barStays = false
             val n = notch()
             val helper = NotchService.on.takeIf { n != null }
             val wm = (helper ?: this).getSystemService(WindowManager::class.java)
-            view = PopView(this, true, n) { a, x -> Hub.act(this, a, x) }
+            hiding = hides(helper != null, n)
+            view = PopView(this, true, if (hiding) n?.copy(touch = true) else n) { a, x -> Hub.act(this, a, x) }
             val p = LayoutParams(w, LayoutParams.WRAP_CONTENT,
                 if (helper != null) LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else LayoutParams.TYPE_APPLICATION_OVERLAY,
-                LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
+                (if (hiding) 0 else calm) or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
             p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             p.title = "Anruf"
             if (n != null) {
@@ -237,18 +251,44 @@ class CallService : InCallService() {
             }
             pop = view
             popWm = wm
+            if (hiding) hideBar(view)
             Hub.main.removeCallbacks(tick)
             Hub.main.post(tick)
         } else {
-            view.show(v, mode)
             val p = view.layoutParams as LayoutParams
-            if (p.width != w) { p.width = w; try { popWm?.updateViewLayout(view, p) } catch (e: Exception) { } }
+            val helper = p.type == LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            val hide = hides(helper, view.notch)
+            view.notch = view.notch?.copy(touch = helper || hide)
+            view.show(v, mode)
+            if (p.width != w || hide != hiding) {
+                p.width = w
+                p.flags = if (hide) p.flags and calm.inv() else p.flags or calm
+                if (!hide && hiding) view.windowInsetsController?.show(WindowInsets.Type.statusBars())
+                hiding = hide
+                try { popWm?.updateViewLayout(view, p) } catch (e: Exception) { }
+                if (hide) hideBar(view)
+            }
         }
+    }
+
+    private fun hideBar(v: PopView) {
+        val ask = Runnable {
+            v.windowInsetsController?.let {
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                it.hide(WindowInsets.Type.statusBars())
+            }
+        }
+        v.post(ask)
+        // Klappt es nicht, rückt der Inhalt unter die Statusleiste, damit alles antippbar bleibt.
+        Hub.main.postDelayed({
+            if (pop === v && hiding && v.rootWindowInsets?.isVisible(WindowInsets.Type.statusBars()) == true) { barStays = true; update() }
+        }, 700)
     }
 
     private fun hidePop() {
         val v = pop ?: return
         pop = null
+        if (hiding) { hiding = false; v.windowInsetsController?.show(WindowInsets.Type.statusBars()) }
         Hub.main.removeCallbacks(tick)
         val wm = popWm
         popWm = null

@@ -104,7 +104,7 @@ enum class Pop { RING, QUICK, CALL, MINI }
 data class Notch(val top: Int, val cam: Int, val mid: Int, val touch: Boolean)
 
 /** Inhalt des Pop-ups. Baut sich nur neu auf, wenn die Form wechselt. */
-class PopView(ctx: Context, private val moving: Boolean, private val notch: Notch? = null, private val act: Act) : FrameLayout(ctx) {
+class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = null, private val act: Act) : FrameLayout(ctx) {
     private var key: Any? = null
     private val live = ArrayList<(CallVm) -> Unit>()
     private var vm: CallVm? = null
@@ -120,7 +120,8 @@ class PopView(ctx: Context, private val moving: Boolean, private val notch: Notc
     fun show(v: CallVm, m: Pop) = Ui.island(notch != null) { build(v, m) }
 
     private fun build(v: CallVm, m: Pop) {
-        val k = listOf(m, v.p, v.quick.takeIf { m == Pop.QUICK })
+        val notch = notch
+        val k = listOf(m, notch, v.p, v.quick.takeIf { m == Pop.QUICK })
         vm = v
         if (k != key) {
             val first = key == null
@@ -279,7 +280,7 @@ class PopView(ctx: Context, private val moving: Boolean, private val notch: Notc
             pad(5, 0, 0, 0)
             add(Avatar(context, 28f, 11f).set(v.p))
         }, 62, 38)
-        add(View(context), n.cam, 1)
+        add(View(context), if (n.cam > 120) 30 else n.cam, 1)
         add(row(context, Gravity.CENTER_VERTICAL or Gravity.RIGHT) {
             pad(0, 0, 12, 0)
             val t = text(context, "", 14f, Ui.c.okt, 500)
