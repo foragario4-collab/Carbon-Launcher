@@ -27,6 +27,8 @@ object Hub {
     var ended: CallVm? = null
     /** Wurde der letzte Anruf angenommen oder selbst gewählt? Nur dann gibt es „Anruf beendet“. */
     var talked = false
+    /** War der letzte Anruf ein Testanruf? */
+    private var test = false
 
     fun listen(f: () -> Unit) { listeners.add(f) }
     fun forget(f: () -> Unit) { listeners.remove(f) }
@@ -39,7 +41,9 @@ object Hub {
 
     fun add(ctx: Context, c: Call) {
         calls.add(c)
+        test = TestCall.isTest(c)
         ended = null
+        if (TestCall.isTest(c)) { who[c] = TestCall.person(c); return }
         val n = numberOf(c)
         who[c] = fallback(c, n)
         val job = io.submit { Repo.lookup(ctx, n)?.let { p -> main.post { if (c in calls) { who[c] = p; changed() } } } }
@@ -49,6 +53,7 @@ object Hub {
 
     /** Nummer kann bei gewählten Anrufen erst später bekannt sein. */
     fun details(ctx: Context, c: Call) {
+        if (TestCall.isTest(c)) return
         val n = numberOf(c)
         if (who[c]?.number != n && n.isNotEmpty()) {
             who[c] = fallback(c, n)
@@ -57,6 +62,7 @@ object Hub {
     }
 
     private fun fallback(c: Call, n: String): Person {
+        if (TestCall.isTest(c)) return TestCall.person(c)
         if (n.isEmpty()) return Person("Unterdrückte Nummer", "", known = false)
         if (c.details?.handle?.scheme == "voicemail") return Person("Mailbox", n)
         val net = c.details?.callerDisplayName
@@ -124,6 +130,15 @@ object Hub {
         val cur = current
         val ring = ringing
         val p = (cur ?: ring)?.let { person(it) } ?: ended?.p
+        if (test && a in setOf(A.QUICK, A.OWN_MSG, A.MESSAGE, A.REMIND, A.BLOCK, A.REDIAL, A.CONTACT, A.NOTE)) {
+            // Beim Testanruf nichts Echtes auslösen: keine SMS, keine Sperre, keine Erinnerung.
+            sheet = ""
+            Dial.toast(ctx, "Nur ein Testanruf")
+            if (ring != null && cur == null && (a == A.QUICK || a == A.OWN_MSG || a == A.REMIND || a == A.BLOCK)) ring.reject(false, null)
+            s?.update()
+            changed()
+            return
+        }
         when (a) {
             A.ACCEPT -> ring?.answer(VideoProfile.STATE_AUDIO_ONLY)
             A.DECLINE -> ring?.reject(false, null)
@@ -173,5 +188,5 @@ object Hub {
         changed()
     }
 
-    fun silence(ctx: Context) = try { ctx.getSystemService(TelecomManager::class.java).silenceRinger() } catch (e: SecurityException) { }
+    fun silence(ctx: Context) = try { TestCall.quiet(); ctx.getSystemService(TelecomManager::class.java).silenceRinger() } catch (e: SecurityException) { }
 }

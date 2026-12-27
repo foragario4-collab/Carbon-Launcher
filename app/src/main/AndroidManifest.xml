@@ -19,6 +19,8 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Nur für den Testanruf -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <!-- Nur für „Nach Updates suchen“ -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -81,6 +83,8 @@
             android:exported="true"
             android:permission="android.permission.BIND_INCALL_SERVICE">
             <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+            <!-- Für den Testanruf. Anrufe anderer Apps blendet CallService aus. -->
+            <meta-data android:name="android.telecom.INCLUDE_SELF_MANAGED_CALLS" android:value="true" />
             <intent-filter>
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>
@@ -107,6 +111,16 @@
         </service>
 
         <receiver android:name=".ActionReceiver" android:exported="false" />
+        <service
+            android:name=".TestService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+
+        <receiver android:name=".TestReceiver" android:exported="false" />
         <receiver android:name=".RemindReceiver" android:exported="false" />
         <receiver android:name=".UpdateReceiver" android:exported="false">
             <intent-filter>

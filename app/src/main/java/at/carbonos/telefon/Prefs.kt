@@ -30,6 +30,9 @@ object Prefs {
     var remind: Int
         get() = p.getInt("remind", 60)
         set(v) = p.edit().putInt("remind", v).apply()
+    var testSecs: Int
+        get() = p.getInt("test", 5)
+        set(v) = p.edit().putInt("test", v).apply()
     var quick: List<String>
         get() = p.getString("quick", null)?.split('\n')?.filter { it.isNotEmpty() }
             ?: listOf("Ich rufe gleich zurück.", "Kann gerade nicht. Worum geht es?", "Bin im Auto, melde mich später.")

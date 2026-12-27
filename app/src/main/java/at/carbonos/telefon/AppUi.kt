@@ -71,6 +71,8 @@ interface Host {
     fun setup(): List<Step>
     fun voicemail()
     val version: String
+    fun testSecs(): Int
+    fun test(kind: Int, secs: Int)
     fun update(status: (String) -> Unit)
 }
 
@@ -725,7 +727,8 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             Item("Schnellantworten", value = h.quick().size.toString()) { push { quickEdit() } },
             Item("Erinnern nach", value = span(m)) { remindSheet() },
             Item("Gesperrte Nummern", value = h.blocked().size.toString()) { push { blockedList() } },
-            Item("Einrichtung", value = if (open == 0) "Fertig" else "$open offen") { push { setup() } }
+            Item("Einrichtung", value = if (open == 0) "Fertig" else "$open offen") { push { setup() } },
+            Item("Testanruf") { testSheet() }
         ), chevron = true), MATCH, b = 20)
         val state = text(context, "", 15f, c.act, 500)
         val up = FrameLayout(context)
@@ -740,6 +743,28 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         up.tap("Nach Updates suchen", false) { h.update { state.text = it } }
         add(up, MATCH, 64)
     }
+
+    private fun testSheet() = sheet("Testanruf", col(context) {
+        add(say("Niemand wird wirklich angerufen. Sperr das Handy in der Zwischenzeit oder öffne eine andere App."), MATCH, b = 14)
+        val e = field(context, "", h.testSecs().toString(), InputType.TYPE_CLASS_NUMBER)
+        add(row(context) {
+            background = Shape(c.inPop, c.inPopSt, 22f)
+            pad(16, 0, 16, 0)
+            add(text(context, "Klingelt in", 17f, c.mut), r = 12)
+            add(e, 0, MATCH, 1f)
+            add(text(context, "Sek.", 15f, c.mut), l = 8)
+        }, MATCH, 56, b = 10)
+        fun go(kind: Int) {
+            val s = (e.text.toString().toIntOrNull() ?: 0).coerceIn(0, 3600)
+            close()
+            h.test(kind, s)
+        }
+        add(rows(context, listOf(
+            Item("Normaler Anruf", I.phone) { go(0) },
+            Item("Unbekannte Nummer", I.info) { go(1) },
+            Item("Zweiter Anruf dazu", I.add) { go(2) }
+        ), true), MATCH)
+    })
 
     private fun span(m: Int) = if (m >= 60 && m % 60 == 0) "${m / 60} Std." else if (m > 60) "${m / 60} Std. ${m % 60} Min." else "$m Min."
 

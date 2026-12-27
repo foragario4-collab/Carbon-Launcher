@@ -240,6 +240,8 @@ class MainActivity : Activity(), Host {
     override fun setRemindMinutes(m: Int) { Prefs.remind = m }
     override fun quick() = Prefs.quick
     override fun setQuick(l: List<String>) { Prefs.quick = l }
+    override fun testSecs() = Prefs.testSecs
+    override fun test(kind: Int, secs: Int) { Prefs.testSecs = secs; TestCall.plan(this, kind, secs) }
     override val version get() = BuildConfig.VERSION_NAME
     override fun update(status: (String) -> Unit) = Updater.start(this, status)
     override fun voicemail() { Dial.voicemail(this) }

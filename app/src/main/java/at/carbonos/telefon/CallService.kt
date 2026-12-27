@@ -102,6 +102,7 @@ class CallService : InCallService() {
     }
 
     override fun onCallAdded(call: Call) {
+        if (TestCall.foreign(call)) return
         Ui.setup(this)
         val first = Hub.calls.isEmpty()
         val ring = Hub.state(call) == Call.STATE_RINGING
@@ -119,6 +120,7 @@ class CallService : InCallService() {
     }
 
     override fun onCallRemoved(call: Call) {
+        if (call !in Hub.calls) return
         call.unregisterCallback(cb)
         Hub.remove(call)
         refresh()
