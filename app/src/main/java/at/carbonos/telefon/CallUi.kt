@@ -221,7 +221,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 inside -> host.pad(Notch.GAP, Notch.GAP, Notch.GAP, 32)
                 else -> host.pad(12, notch.top + 6, 12, 32)
             }
-            beside = notch != null && notch.touch && ((m == Pop.RING && fits(v.p, 54, notch)) || (m == Pop.CALL && fits(v.p, 48, notch)))
+            if (m == Pop.RING || m == Pop.CALL) plan(v.p, m, notch) else beside = false
             val body = when (m) {
                 Pop.RING -> ring(v)
                 Pop.QUICK -> quick(v)
@@ -288,16 +288,59 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
 
     override fun onTouchEvent(e: MotionEvent) = false
 
+    /** Fertig berechnete Namenszeilen. */
+    private class Name(val lines: List<String>, val size: Float)
+
     /** Steht die Person gerade links neben der Kamera? */
     private var beside = false
+    private var name = Name(emptyList(), 17f)
 
-    private fun fits(p: Person, avatar: Int, n: Notch): Boolean {
-        val m = Paint(Paint.ANTI_ALIAS_FLAG)
-        m.typeface = Ui.med
-        m.textSize = px(17f)
-        val left = n.cx - n.cam / 2f - Notch.GAP - n.pad - avatar - 12 - 8
-        val right = Ui.w - n.cx - n.cam / 2f - Notch.GAP - n.pad - 118 - 8
-        return Ui.w <= 460 && right >= 0 && m.measureText(p.name) <= px(left)
+    private val ruler = Paint(Paint.ANTI_ALIAS_FLAG)
+    private fun wide(s: String, size: Float): Float {
+        ruler.typeface = Ui.med
+        ruler.textSize = px(size)
+        return ruler.measureText(s) / Ui.d + 1
+    }
+
+    /**
+     * Sucht die größte Schrift, bei der der Name passt: erst in einer Zeile, sonst auf zwei Zeilen verteilt.
+     * first/second sagen, wie breit eine Zeile sein darf (Platz bis zur Kamera oder bis zu den Knöpfen).
+     */
+    private fun arrange(s: String, first: (Float, Boolean) -> Float, second: (Float) -> Float): Name? {
+        val w = s.split(' ').filter { it.isNotEmpty() }
+        for (size in floatArrayOf(17f, 16f, 15f, 14f)) {
+            if (wide(s, size) <= first(size, false)) return Name(listOf(s), size)
+            // Alle Trennstellen probieren, die ausgewogenste gewinnt.
+            val best = (1 until w.size).map { w.take(it).joinToString(" ") to w.drop(it).joinToString(" ") }
+                .filter { (a, b) -> wide(a, size) <= first(size, true) && wide(b, size) <= second(size) }
+                .minByOrNull { (a, b) -> maxOf(wide(a, size), wide(b, size)) }
+            if (best != null) return Name(listOf(best.first, best.second), size)
+        }
+        return null
+    }
+
+    /** buttons: Breite der Knöpfe rechts. extra: Höhe einer festen Zeile unter dem Namen (Gesprächszeit). */
+    private fun plan(p: Person, m: Pop, n: Notch?) {
+        val avatar = if (m == Pop.RING) 54 else 48
+        val buttons = if (m == Pop.RING) 128 else 104
+        val extra = if (m == Pop.RING) 0f else 20f
+        val gap = if (n != null) Notch.GAP else 12
+        val pad = n?.pad ?: 14
+        val x = gap + pad + avatar + 12f
+        val end = min(Ui.w, 460f) - gap - pad - buttons - 6
+        val s = p.name.trim()
+        beside = false
+        if (n != null && n.touch && Ui.w <= 460 && end + 6 >= n.cx + n.cam / 2f + 6) {
+            val toCam = n.cx - n.cam / 2f - 8 - x
+            val camEnd = n.mid + n.cam.coerceAtMost(60) / 2f + 2
+            // Liegt die zweite Zeile unter der Kamera, darf sie bis zu den Knöpfen gehen.
+            fun below(size: Float): Boolean {
+                val lh = size * 1.26f
+                return gap + pad - 2 + maxOf(0f, (avatar - 2 * lh - extra) / 2) + lh >= camEnd
+            }
+            arrange(s, { _, _ -> toCam }, { if (below(it)) end - x else toCam })?.let { beside = true; name = it; return }
+        }
+        name = arrange(s, { _, _ -> end - x }, { end - x }) ?: Name(listOf(s), 15f)
     }
 
     private fun btn(s: String, d: String, f: () -> Unit) =
@@ -309,10 +352,10 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             add(row(context) {
                 add(Avatar(context, 54f, 20f).set(v.p), r = 12)
                 add(col(context) {
-                    val long = !v.p.known && v.p.name.length > 13
-                    add(text(context, v.p.name, if (long) 15f else 17f, w = 500), MATCH)
-                    val sub = if (!v.p.known) listOf("Unbekannt", v.p.label) else listOf(if (beside) "ruft dich an" else "Eingehender Anruf")
-                    add(text(context, if (beside && !v.p.known) "Unbekannt" else sub.filter { it.isNotEmpty() }.joinToString(" · "), 13f, Ui.c.mut), MATCH, t = 2)
+                    for (l in name.lines) add(text(context, l, name.size, w = 500), MATCH)
+                    // Bei zwei Namenszeilen fällt der Zusatz weg, sonst wird es zu voll.
+                    val sub = if (!v.p.known) listOf("Unbekannt", if (beside) "" else v.p.label) else listOf(if (beside) "ruft dich an" else "Eingehender Anruf")
+                    if (name.lines.size == 1) add(text(context, sub.filter { it.isNotEmpty() }.joinToString(" · "), 13f, Ui.c.mut), MATCH, t = 2)
                 }, 0, WRAP, 1f)
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)
@@ -341,7 +384,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         add(row(context) {
             add(Avatar(context, 48f, 18f).set(v.p), r = 12)
             add(col(context) {
-                add(text(context, v.p.name, 17f, w = 500), MATCH)
+                for (l in name.lines) add(text(context, l, name.size, w = 500), MATCH)
                 val st = text(context, "", 14f, Ui.c.okt)
                 add(st, MATCH, t = 2)
                 live.add { st.text = statusOf(it); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
@@ -349,15 +392,16 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             add(iconBtn(context, I.up, 44, 20f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
             add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8)
         }, MATCH)
-        val keys = listOf(
-            listOf("spk", "mute", "hold", "keys"),
-            listOf("note", "add", "msg", "more")
-        )
-        for ((i, r) in keys.withIndex()) add(row(context, Gravity.TOP) {
+        // Nur das Übliche. Tasten, Notiz, zweiter Anruf usw. gibt es im Vollbild.
+        add(row(context, Gravity.TOP) {
             clipChildren = false
-            for (k in r) add(control(context, k, 58, 25f, 12f, true, live, act), 0, WRAP, 1f)
-        }, MATCH, t = if (i == 0) 16 else 12)
-        add(pill(context, "Auflegen", 17f, I.phone, 22f, Ui.c.no, 0, Ui.c.white, 500, true, 135f) { act(A.HANG, null) }, MATCH, 52, t = 16)
+            for (k in listOf("spk", "mute", "hold")) add(control(context, k, 60, 26f, 12f, true, live, act), 0, WRAP, 1f)
+            add(col(context, Gravity.CENTER_HORIZONTAL) {
+                clipChildren = false
+                add(callBtn(context, false, 60, 28f, "Auflegen") { act(A.HANG, null) }, 60, 60)
+                add(text(context, "Auflegen", 12f).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 6)
+            }, 0, WRAP, 1f)
+        }, MATCH, t = 16)
     }
 
     /** Schmale Leiste rund um die Kamera: links die Person, rechts die Zeit. */
