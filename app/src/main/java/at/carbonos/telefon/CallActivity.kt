@@ -1,0 +1,113 @@
+package at.carbonos.telefon
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
+
+@Suppress("DEPRECATION")
+fun Activity.edgeToEdge() {
+    window.statusBarColor = 0
+    window.navigationBarColor = 0
+    var f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    if (!Ui.c.dark) f = f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    window.decorView.systemUiVisibility = f
+}
+
+/** Anruf im Vollbild, auch über dem Sperrbildschirm. */
+class CallActivity : Activity() {
+    private lateinit var view: FullView
+    private var visible = false
+    private val changed = { render() }
+    private val close = Runnable { if (Hub.sheet.isEmpty()) Hub.act(this, A.DONE) }
+    private val tick = object : Runnable {
+        override fun run() {
+            view.tick()
+            Hub.main.postDelayed(this, 500)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        Prefs.init(this)
+        Ui.setup(this)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        edgeToEdge()
+        view = FullView(this) { a, x -> Hub.act(this, a, x) }
+        view.setOnApplyWindowInsetsListener { _, i ->
+            view.insets(i.systemWindowInsetTop, i.systemWindowInsetBottom)
+            i
+        }
+        setContentView(view)
+        Hub.listen(changed)
+        render()
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        render()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        if (Hub.calls.isNotEmpty()) {
+            Hub.form = Form.FULL
+            Hub.svc?.update()
+        }
+        Hub.main.post(tick)
+        render()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        visible = false
+        Hub.main.removeCallbacks(tick)
+        if (!isChangingConfigurations) {
+            if (Hub.calls.isEmpty()) { Hub.ended = null; finish() }
+            else Hub.svc?.left()
+        }
+    }
+
+    override fun onDestroy() {
+        Hub.forget(changed)
+        Hub.main.removeCallbacks(close)
+        super.onDestroy()
+    }
+
+    private fun render() {
+        if (isFinishing) return
+        val v = Hub.vm()
+        if (v == null) {
+            finishAndRemoveTask()
+            return
+        }
+        if (visible && (Hub.form == Form.POP || Hub.form == Form.MINI)) {
+            moveTaskToBack(true)
+            return
+        }
+        view.show(v, Hub.sheet)
+        Hub.main.removeCallbacks(close)
+        if (v.phase == Phase.END) Hub.main.postDelayed(close, 6000)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val v = Hub.vm()
+        when {
+            Hub.sheet.isNotEmpty() -> Hub.act(this, A.SHEET, "")
+            v == null || v.phase == Phase.END -> Hub.act(this, A.DONE)
+            v.canPop && v.phase != Phase.SIM && v.second == null -> Hub.act(this, A.POP)
+            v.phase != Phase.RING && v.phase != Phase.SIM -> moveTaskToBack(true)
+        }
+    }
+
+    companion object {
+        fun intent(c: Context): Intent = Intent(c, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+    }
+}

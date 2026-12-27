@@ -1,0 +1,344 @@
+package at.carbonos.telefon
+
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.PixelFormat
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.PowerManager
+import android.os.Vibrator
+import android.provider.Settings
+import android.telecom.Call
+import android.telecom.CallAudioState
+import android.telecom.InCallService
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.WindowManager.LayoutParams
+
+/** Wird vom System gestartet, sobald ein Anruf läuft. */
+class CallService : InCallService() {
+    private var pop: PopView? = null
+    private var near: PowerManager.WakeLock? = null
+    private var flashing = false
+    private var flat = false
+    private var sensing = false
+    private var wasRinging = false
+    private val keyguard get() = getSystemService(KeyguardManager::class.java)
+    private val power get() = getSystemService(PowerManager::class.java)
+    private val nm get() = getSystemService(NotificationManager::class.java)
+
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            // Beim Sperren liegt das Pop-up unter dem Sperrbildschirm – deshalb ins Vollbild wechseln.
+            if (Hub.calls.isNotEmpty() && Hub.form != Form.FULL) full()
+        }
+    }
+
+    private val cb = object : Call.Callback() {
+        override fun onStateChanged(call: Call, state: Int) {
+            if (state == Call.STATE_ACTIVE) {
+                if (!Hub.talked || call.details.connectTimeMillis > System.currentTimeMillis() - 1500) buzz()
+                Hub.talked = true
+            }
+            if (state == Call.STATE_DIALING) Hub.talked = true
+            refresh()
+        }
+        override fun onDetailsChanged(call: Call, details: Call.Details) { Hub.details(this@CallService, call); refresh() }
+        override fun onConferenceableCallsChanged(call: Call, l: List<Call>) = refresh()
+        override fun onParentChanged(call: Call, parent: Call?) = refresh()
+        override fun onChildrenChanged(call: Call, children: List<Call>) = refresh()
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            pop?.tick()
+            Hub.main.postDelayed(this, 500)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        Prefs.init(this)
+        Ui.setup(this)
+        Hub.svc = this
+        nm.createNotificationChannel(NotificationChannel("ring", "Eingehende Anrufe", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null); enableVibration(false) })
+        nm.createNotificationChannel(NotificationChannel("call", "Laufendes Gespräch", NotificationManager.IMPORTANCE_LOW))
+        registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        if (power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+            near = power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "carbon:telefon").apply { setReferenceCounted(false) }
+    }
+
+    override fun onDestroy() {
+        Hub.calls.clear()
+        hidePop()
+        stopRingExtras()
+        near(false)
+        nm.cancel(1)
+        nm.cancel(2)
+        unregisterReceiver(screen)
+        Hub.main.removeCallbacks(tick)
+        if (Hub.svc === this) Hub.svc = null
+        Hub.changed()
+        super.onDestroy()
+    }
+
+    override fun onCallAdded(call: Call) {
+        Ui.setup(this)
+        val first = Hub.calls.isEmpty()
+        val ring = Hub.state(call) == Call.STATE_RINGING
+        if (first) {
+            Hub.talked = !ring
+            Hub.sheet = ""
+            Hub.form = Form.NONE
+        }
+        Hub.audio = callAudioState
+        Hub.add(this, call)
+        call.registerCallback(cb)
+        if (ring && first && !locked() && overlayOk() && Prefs.flag("popup", true)) Hub.form = Form.POP
+        else if (call.parent == null) full()
+        refresh()
+    }
+
+    override fun onCallRemoved(call: Call) {
+        call.unregisterCallback(cb)
+        Hub.remove(call)
+        refresh()
+    }
+
+    override fun onCallAudioStateChanged(audioState: CallAudioState) {
+        Hub.audio = audioState
+        refresh()
+    }
+
+    /** Vom System: laufenden Anruf nach vorne holen. */
+    override fun onBringToForeground(showDialpad: Boolean) {
+        if (showDialpad) Hub.sheet = "keys"
+        full()
+    }
+
+    override fun onSilenceRinger() = stopRingExtras()
+
+    private fun refresh() {
+        update()
+        Hub.changed()
+    }
+
+    /* ---------- Darstellung ---------- */
+
+    fun locked() = keyguard.isKeyguardLocked || !power.isInteractive
+    fun overlayOk() = Settings.canDrawOverlays(this)
+
+    fun full() {
+        Hub.form = Form.FULL
+        hidePop()
+        try { startActivity(CallActivity.intent(this)) } catch (e: Exception) { }
+        Hub.changed()
+    }
+
+    fun pop(f: Form) {
+        if (locked() || !overlayOk() || Hub.calls.isEmpty()) return
+        Hub.form = f
+        update()
+        Hub.changed()
+    }
+
+    /** Vollbild wurde verlassen (z. B. Startbildschirm): Mini-Leiste zeigen. */
+    fun left() {
+        if (Hub.form == Form.FULL && !locked()) pop(if (Hub.ringing != null && Hub.current == null) Form.POP else Form.MINI)
+    }
+
+    fun update() {
+        val v = Hub.vm()
+        val ringing = v?.phase == Phase.RING
+        if (v == null || v.phase == Phase.END) hidePop()
+        else if (Hub.form == Form.POP || Hub.form == Form.MINI) {
+            if (v.second != null || v.phase == Phase.SIM) full() else showPop(v)
+        } else hidePop()
+        if (ringing != wasRinging) {
+            wasRinging = ringing
+            if (ringing) startRingExtras() else stopRingExtras()
+        }
+        notice(v)
+        val ear = Hub.audio?.route == CallAudioState.ROUTE_EARPIECE
+        near(v != null && ear && (v.phase == Phase.ACTIVE || v.phase == Phase.DIAL || v.phase == Phase.HOLD))
+    }
+
+    private fun near(on: Boolean) {
+        val w = near ?: return
+        if (on && !w.isHeld) w.acquire(6 * 3600_000L)
+        if (!on && w.isHeld) w.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+    }
+
+    private fun showPop(v: CallVm) {
+        val mode = when {
+            v.phase == Phase.RING -> if (Hub.sheet == "quick") Pop.QUICK else Pop.RING
+            Hub.form == Form.MINI -> Pop.MINI
+            else -> Pop.CALL
+        }
+        val wm = getSystemService(WindowManager::class.java)
+        val screenW = resources.displayMetrics.widthPixels
+        val w = if (mode == Pop.MINI) LayoutParams.WRAP_CONTENT else minOf(screenW, dp(460))
+        var view = pop
+        if (view == null) {
+            view = PopView(this, true) { a, x -> Hub.act(this, a, x) }
+            val p = LayoutParams(w, LayoutParams.WRAP_CONTENT, LayoutParams.TYPE_APPLICATION_OVERLAY,
+                LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
+            p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            p.title = "Anruf"
+            view.show(v, mode)
+            try { wm.addView(view, p) } catch (e: Exception) {
+                Hub.form = Form.FULL
+                startActivity(CallActivity.intent(this))
+                return
+            }
+            pop = view
+            Hub.main.removeCallbacks(tick)
+            Hub.main.post(tick)
+        } else {
+            view.show(v, mode)
+            val p = view.layoutParams as LayoutParams
+            if (p.width != w) { p.width = w; wm.updateViewLayout(view, p) }
+        }
+    }
+
+    private fun hidePop() {
+        val v = pop ?: return
+        pop = null
+        Hub.main.removeCallbacks(tick)
+        val wm = getSystemService(WindowManager::class.java)
+        v.animate().translationY(-px(240f)).setDuration(220).start()
+        Hub.main.postDelayed({ try { wm.removeViewImmediate(v) } catch (e: Exception) { } }, 230)
+    }
+
+    /* ---------- Mitteilung ---------- */
+
+    private fun act(a: A) = PendingIntent.getBroadcast(this, a.ordinal, Intent(this, ActionReceiver::class.java).setAction(a.name), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private var shown = ""
+
+    private fun notice(v: CallVm?) {
+        if (v == null || v.phase == Phase.END) {
+            shown = ""
+            nm.cancel(1)
+            nm.cancel(2)
+            return
+        }
+        val ring = v.phase == Phase.RING
+        val loud = ring && Hub.form == Form.FULL && locked()
+        val k = "${v.p.name}|${v.phase}|${v.since}|$loud"
+        if (k == shown) return
+        shown = k
+        val open = PendingIntent.getActivity(this, 0, CallActivity.intent(this), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val b = Notification.Builder(this, if (loud) "ring" else "call")
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(v.p.name)
+            .setContentText(if (v.phase == Phase.ACTIVE) "Laufendes Gespräch" else if (v.phase == Phase.HOLD) "Pausiert" else statusOf(v))
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setColor(Ui.c.ac)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+        if (v.phase == Phase.ACTIVE && v.since > 0) b.setShowWhen(true).setWhen(v.since).setUsesChronometer(true)
+        if (ring) {
+            b.addAction(Notification.Action.Builder(null, "Ablehnen", act(A.DECLINE)).build())
+            b.addAction(Notification.Action.Builder(null, "Annehmen", act(A.ACCEPT)).build())
+            if (loud) b.setFullScreenIntent(open, true)
+        } else b.addAction(Notification.Action.Builder(null, "Auflegen", act(A.HANG)).build())
+        nm.cancel(if (loud) 1 else 2)
+        nm.notify(if (loud) 2 else 1, b.build())
+    }
+
+    /* ---------- Ton-Ausgabe und SIM ---------- */
+
+    fun route(r: Int) = setAudioRoute(r)
+
+    private fun devices(): List<BluetoothDevice> = try { Hub.audio?.supportedBluetoothDevices?.toList() ?: emptyList() } catch (e: Exception) { emptyList() }
+
+    fun routes(): List<Route> {
+        val a = Hub.audio ?: return emptyList()
+        val m = a.supportedRouteMask
+        val out = ArrayList<Route>()
+        if (m and CallAudioState.ROUTE_WIRED_HEADSET != 0) out.add(Route(CallAudioState.ROUTE_WIRED_HEADSET, "Kopfhörer", I.head, a.route == CallAudioState.ROUTE_WIRED_HEADSET))
+        else if (m and CallAudioState.ROUTE_EARPIECE != 0) out.add(Route(CallAudioState.ROUTE_EARPIECE, "Telefon", I.ear, a.route == CallAudioState.ROUTE_EARPIECE))
+        if (m and CallAudioState.ROUTE_SPEAKER != 0) out.add(Route(CallAudioState.ROUTE_SPEAKER, "Lautsprecher", I.spk, a.route == CallAudioState.ROUTE_SPEAKER))
+        if (m and CallAudioState.ROUTE_BLUETOOTH != 0) {
+            val on = a.route == CallAudioState.ROUTE_BLUETOOTH
+            val l = devices()
+            if (l.isEmpty() || !has("android.permission.BLUETOOTH_CONNECT")) out.add(Route(CallAudioState.ROUTE_BLUETOOTH, "Bluetooth", I.head, on))
+            else l.forEachIndexed { i, d ->
+                val name = try { d.name } catch (e: SecurityException) { null } ?: "Bluetooth"
+                val car = try { d.bluetoothClass?.deviceClass.let { it == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO || it == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE } } catch (e: SecurityException) { false }
+                val cur = try { a.activeBluetoothDevice } catch (e: Exception) { null }
+                out.add(Route(100 + i, name, if (car) I.car else I.head, on && (cur == null && i == 0 || cur == d)))
+            }
+        }
+        return out
+    }
+
+    fun pickRoute(id: Int) {
+        if (id >= 100) devices().getOrNull(id - 100)?.let { requestBluetoothAudio(it) } else setAudioRoute(id)
+    }
+
+    fun sims(): List<Pair<PhoneAccountHandle, String>> = try {
+        val tm = getSystemService(TelecomManager::class.java)
+        tm.callCapablePhoneAccounts.mapIndexed { i, h -> h to (tm.getPhoneAccount(h)?.label?.toString()?.ifEmpty { null } ?: "SIM ${i + 1}") }
+    } catch (e: SecurityException) { emptyList() }
+
+    /* ---------- Blitz, Umdrehen, Vibrieren ---------- */
+
+    private fun buzz() {
+        if (Prefs.flag("buzz", false)) @Suppress("DEPRECATION") getSystemService(Vibrator::class.java).vibrate(60)
+    }
+
+    private val blink = object : Runnable {
+        var on = false
+        override fun run() {
+            on = !on
+            torch(on)
+            Hub.main.postDelayed(this, if (on) 120 else 380)
+        }
+    }
+
+    private fun torch(on: Boolean) = try {
+        val cm = getSystemService(CameraManager::class.java)
+        cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }?.let { cm.setTorchMode(it, on) } ?: Unit
+    } catch (e: Exception) { }
+
+    private val flip = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val z = e.values[2]
+            if (z > -4f) flat = true
+            if (flat && z < -8.5f) { flat = false; Hub.silence(this@CallService); stopRingExtras() }
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+
+    private fun startRingExtras() {
+        if (Prefs.flag("flash", false)) { flashing = true; blink.on = false; Hub.main.post(blink) }
+        if (Prefs.flag("flip", false)) {
+            val sm = getSystemService(SensorManager::class.java)
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { flat = false; sensing = true; sm.registerListener(flip, it, SensorManager.SENSOR_DELAY_UI) }
+        }
+    }
+
+    private fun stopRingExtras() {
+        if (flashing) { flashing = false; Hub.main.removeCallbacks(blink); torch(false) }
+        if (sensing) { sensing = false; getSystemService(SensorManager::class.java).unregisterListener(flip) }
+    }
+}

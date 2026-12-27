@@ -1,0 +1,684 @@
+package at.carbonos.telefon
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import kotlin.math.abs
+import kotlin.math.min
+
+enum class Phase { RING, DIAL, ACTIVE, HOLD, END, SIM }
+
+data class Route(val id: Int, val name: String, val icon: String, val on: Boolean)
+
+/** Alles, was die Anruf-Ansichten wissen müssen. */
+data class CallVm(
+    val p: Person,
+    val phase: Phase,
+    val since: Long = 0,
+    val endSecs: Long = 0,
+    val mute: Boolean = false,
+    val spk: Boolean = false,
+    val canHold: Boolean = true,
+    val canMerge: Boolean = false,
+    val other: Person? = null,
+    val second: Person? = null,
+    val routes: List<Route> = emptyList(),
+    val sims: List<String> = emptyList(),
+    val quick: List<String> = emptyList(),
+    val swipe: Boolean = false,
+    val canPop: Boolean = true,
+    val note: String = ""
+)
+
+enum class A {
+    ACCEPT, DECLINE, QUICK, OWN_MSG, REMIND, SILENCE, BLOCK, HANG, SPEAKER, MUTE, HOLD, TONE, ADD, MESSAGE, NOTE,
+    ROUTE, SWAP, MERGE, TAKE_HOLD, TAKE_END, REFUSE, FULL, POP, MINI, SHEET, REDIAL, DONE, CONTACT, SIM
+}
+
+typealias Act = (A, Any?) -> Unit
+
+fun clock(secs: Long): String {
+    val s = maxOf(0, secs)
+    val two = { n: Long -> n.toString().padStart(2, '0') }
+    return if (s >= 3600) "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" else "${s / 60}:${two(s % 60)}"
+}
+
+fun statusOf(v: CallVm): String {
+    val t = if (v.since > 0) clock((System.currentTimeMillis() - v.since) / 1000) else "0:00"
+    return when (v.phase) {
+        Phase.RING -> "Eingehender Anruf"
+        Phase.DIAL -> "Ruft an …"
+        Phase.SIM -> "SIM-Karte wählen"
+        Phase.HOLD -> "Pausiert · $t"
+        Phase.END -> if (v.endSecs > 0) "Beendet · ${clock(v.endSecs)}" else "Beendet"
+        Phase.ACTIVE -> t
+    }
+}
+
+/** Zeichnet den weichen Schatten hinter seinem ersten Kind. */
+class PopHost(ctx: Context, private val r: Float) : FrameLayout(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val q = RectF()
+
+    init {
+        setWillNotDraw(false)
+        clipToPadding = false
+        clipChildren = false
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val c = getChildAt(0) ?: return
+        q.set(c.left.toFloat(), c.top.toFloat(), c.right.toFloat(), c.bottom.toFloat())
+        val rad = min(px(r), min(q.width(), q.height()) / 2)
+        path.reset()
+        path.addRoundRect(q, rad, rad, Path.Direction.CW)
+        canvas.save()
+        canvas.clipOutPath(path)
+        p.color = Ui.c.pop
+        p.setShadowLayer(px(20f), 0f, px(8f), Ui.c.shadow)
+        canvas.drawPath(path, p)
+        canvas.restore()
+    }
+}
+
+/* ===================== Pop-up von oben ===================== */
+
+enum class Pop { RING, QUICK, CALL, MINI }
+
+/** Inhalt des Pop-ups. Baut sich nur neu auf, wenn die Form wechselt. */
+class PopView(ctx: Context, private val moving: Boolean, private val act: Act) : FrameLayout(ctx) {
+    private var key: Any? = null
+    private val live = ArrayList<(CallVm) -> Unit>()
+    private var vm: CallVm? = null
+    private var x0 = 0f
+    private var y0 = 0f
+    private var mode = Pop.RING
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+    }
+
+    fun show(v: CallVm, m: Pop) {
+        val k = listOf(m, v.p, v.quick.takeIf { m == Pop.QUICK })
+        vm = v
+        if (k != key) {
+            val first = key == null
+            key = k
+            mode = m
+            live.clear()
+            removeAllViews()
+            val host = PopHost(ctx = context, r = 36f)
+            host.pad(12, 6, 12, 32)
+            val body = when (m) {
+                Pop.RING -> ring(v)
+                Pop.QUICK -> quick(v)
+                Pop.CALL -> call(v)
+                Pop.MINI -> mini(v)
+            }
+            body.background = Shape(Ui.c.pop, Ui.c.popSt, 36f)
+            body.isClickable = true
+            host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
+            put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
+            if (first) {
+                host.translationY = -px(220f)
+                host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
+            } else {
+                body.alpha = 0f
+                body.animate().alpha(1f).setDuration(180).start()
+            }
+        }
+        live.forEach { it(v) }
+    }
+
+    fun tick() = vm?.let { v -> live.forEach { it(v) } }
+
+    /** Wischen: nach oben kleiner, nach unten Vollbild. */
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = e.rawY - y0
+                if (abs(dy) > px(28f) && abs(dy) > abs(e.rawX - x0) * 1.5f) {
+                    val a = if (dy > 0) A.FULL else if (mode == Pop.CALL) A.MINI else if (mode == Pop.RING) A.SILENCE else null
+                    if (a != null) post { act(a, null) }
+                    y0 = e.rawY
+                    x0 = -100000f
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(e: MotionEvent) = false
+
+    private fun btn(s: String, d: String, f: () -> Unit) =
+        pill(context, s, 14f, d, 18f, Ui.c.inPop, Ui.c.inPopSt, side = 4, gap = 6, f = f)
+
+    private fun ring(v: CallVm) = col(context) {
+        pad(14, 14, 14, 14)
+        add(row(context) {
+            add(row(context) {
+                add(Avatar(context, 54f, 20f).set(v.p), r = 12)
+                add(col(context) {
+                    val long = !v.p.known && v.p.name.length > 13
+                    add(text(context, v.p.name, if (long) 15f else 17f, w = 500), MATCH)
+                    val sub = if (!v.p.known) listOf("Unbekannt", v.p.label) else listOf("Eingehender Anruf")
+                    add(text(context, sub.filter { it.isNotEmpty() }.joinToString(" · "), 13f, Ui.c.mut), MATCH, t = 2)
+                }, 0, WRAP, 1f)
+                tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
+            }, 0, WRAP, 1f)
+            add(callBtn(context, false, 54, 26f, "Ablehnen") { act(A.DECLINE, null) }, 54, 54, l = 10)
+            add(callBtn(context, true, 54, 26f, "Annehmen") { act(A.ACCEPT, null) }, 54, 54, l = 10)
+        }, MATCH)
+        add(row(context) {
+            add(btn("Nachricht", I.msg) { act(A.SHEET, "quick") }, 0, 44, 1f)
+            add(btn("Erinnern", I.clock) { act(A.REMIND, null) }, 0, 44, 1f, l = 8)
+            if (v.p.known) add(btn("Lautlos", I.belloff) { act(A.SILENCE, null) }, 0, 44, 1f, l = 8)
+            else add(btn("Sperren", I.block) { act(A.BLOCK, null) }, 0, 44, 1f, l = 8)
+        }, MATCH, t = 12)
+    }
+
+    private fun quick(v: CallVm) = col(context) {
+        pad(14, 14, 14, 14)
+        add(row(context) {
+            add(text(context, "Ablehnen mit Nachricht", 17f, w = 500), 0, WRAP, 1f, l = 6)
+            add(iconBtn(context, I.up, 44, 20f, "Zurück", Ui.c.inPop, Ui.c.inPopSt) { act(A.SHEET, "") }, 44, 44)
+        }, MATCH)
+        add(quickRows(context, v, act), MATCH, t = 10)
+    }
+
+    private fun call(v: CallVm) = col(context) {
+        pad(14, 14, 14, 14)
+        add(row(context) {
+            add(Avatar(context, 48f, 18f).set(v.p), r = 12)
+            add(col(context) {
+                add(text(context, v.p.name, 17f, w = 500), MATCH)
+                val st = text(context, "", 14f, Ui.c.okt)
+                add(st, MATCH, t = 2)
+                live.add { st.text = statusOf(it); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
+            }, 0, WRAP, 1f)
+            add(iconBtn(context, I.up, 44, 20f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
+            add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8)
+        }, MATCH)
+        val keys = listOf(
+            listOf("spk", "mute", "hold", "keys"),
+            listOf("note", "add", "msg", "more")
+        )
+        for ((i, r) in keys.withIndex()) add(row(context, Gravity.TOP) {
+            clipChildren = false
+            for (k in r) add(control(context, k, 58, 25f, 12f, true, live, act), 0, WRAP, 1f)
+        }, MATCH, t = if (i == 0) 16 else 12)
+        add(pill(context, "Auflegen", 17f, I.phone, 22f, Ui.c.no, 0, Ui.c.white, 500, true, 135f) { act(A.HANG, null) }, MATCH, 52, t = 16)
+    }
+
+    private fun mini(v: CallVm) = row(context) {
+        pad(5, 5, 5, 5)
+        add(row(context) {
+            add(Avatar(context, 44f, 16f).set(v.p))
+            add(Bars(context, moving), l = 12)
+            val t = text(context, "", 17f, w = 500, center = true)
+            t.minWidth = dp(44)
+            add(t, l = 12)
+            live.add { t.text = if (it.phase == Phase.DIAL) "Ruft an" else if (it.phase == Phase.HOLD) "Pause" else statusOf(it) }
+            tap("Anruf mit ${v.p.name} öffnen", false) { act(A.POP, null) }
+        }, WRAP, 44)
+        add(callBtn(context, false, 44, 21f, "Auflegen") { act(A.HANG, null) }, 44, 44, l = 12)
+    }
+}
+
+private fun quickRows(ctx: Context, v: CallVm, act: Act): View {
+    val all = v.quick + "Eigene Nachricht …"
+    return col(ctx) {
+        for ((i, s) in all.withIndex()) {
+            val r = row(ctx) {
+                pad(16, 8, 16, 8)
+                minimumHeight = dp(52)
+                add(text(ctx, s, 16f, if (i == all.size - 1) Ui.c.act else Ui.c.ink, lines = 2), 0, WRAP, 1f)
+                tap(s, false) { if (i == all.size - 1) act(A.OWN_MSG, null) else act(A.QUICK, s) }
+            }
+            r.background = tapShape(Ui.c.inPop, Ui.c.inPopSt, 22f, i > 0, i < all.size - 1)
+            add(r, MATCH)
+        }
+    }
+}
+
+/** Ein Knopf im Gespräch, hält sich selbst aktuell. */
+private fun control(ctx: Context, k: String, size: Int, icon: Float, label: Float, pop: Boolean, live: ArrayList<(CallVm) -> Unit>, act: Act): Toggle {
+    val t = Toggle(ctx, size, icon, label, pop) {
+        when (k) {
+            "spk" -> act(A.SPEAKER, null)
+            "mute" -> act(A.MUTE, null)
+            "hold" -> act(A.HOLD, null)
+            "keys" -> act(A.SHEET, "keys")
+            "note" -> act(A.SHEET, "note")
+            "add" -> act(A.ADD, null)
+            "msg" -> act(A.MESSAGE, null)
+            else -> act(A.SHEET, "more")
+        }
+    }
+    live.add { v ->
+        val talking = v.phase == Phase.ACTIVE || v.phase == Phase.HOLD
+        when (k) {
+            "spk" -> t.set(I.spk, "Lautsprecher", v.spk)
+            "mute" -> t.set(I.mic, "Stumm", v.mute)
+            "hold" -> if (v.phase == Phase.HOLD) t.set(I.play, "Fortsetzen", true) else t.set(I.pause, "Pause", false, v.canHold && talking)
+            "keys" -> t.set(I.keys, "Tasten", false, talking)
+            "note" -> t.set(I.note, "Notiz", false)
+            "add" -> t.set(I.add, "Hinzufügen", false, talking && v.other == null)
+            "msg" -> t.set(I.msg, "Nachricht", false)
+            else -> t.set(I.more, "Mehr", false)
+        }
+    }
+    return t
+}
+
+/* ===================== Vollbild ===================== */
+
+class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
+    private val waves = Waves(ctx)
+    private val body = FrameLayout(ctx)
+    private val sheet = FrameLayout(ctx)
+    private val live = ArrayList<(CallVm) -> Unit>()
+    private var key: Any? = null
+    private var sheetKey: Any? = null
+    private var vm: CallVm? = null
+    private var tones = ""
+    private var top0 = 0
+    private var bot0 = 0
+
+    init {
+        put(waves)
+        put(body)
+        put(sheet)
+        sheet.clipToPadding = false
+        sheet.clipChildren = false
+    }
+
+    /** Abstände für Statusleiste, Kamera, Navigation und Tastatur (in Pixeln). */
+    fun insets(top: Int, bottom: Int) {
+        if (top == top0 && bottom == bot0) return
+        top0 = top
+        bot0 = bottom
+        body.setPadding(0, top, 0, min(bottom, dp(60)))
+        sheet.setPadding(0, top, 0, bottom)
+    }
+
+    fun show(v: CallVm, sh: String) {
+        vm = v
+        waves.tint = v.p.color
+        val keys = sh == "keys" && v.phase != Phase.END && v.phase != Phase.RING
+        if (!keys) tones = ""
+        val k = listOf(v.p, v.other, v.phase == Phase.RING, v.phase == Phase.END, keys, v.swipe, v.canPop, v.canMerge)
+        if (k != key) {
+            key = k
+            live.clear()
+            body.removeAllViews()
+            body.put(when {
+                v.phase == Phase.RING -> ring(v)
+                v.phase == Phase.END -> ended(v)
+                keys -> pad(v)
+                else -> talk(v)
+            })
+        }
+        val s: Any? = when {
+            v.second != null -> v.second
+            v.phase == Phase.SIM -> v.sims
+            sh == "more" -> listOf("more", v.routes)
+            sh == "note" -> "note"
+            sh == "quick" && v.phase == Phase.RING -> v.quick
+            else -> null
+        }
+        if (s != sheetKey) {
+            val anim = (s is List<*> && s.firstOrNull() == "more") != (sheetKey is List<*> && (sheetKey as List<*>).firstOrNull() == "more") || s == null || sheetKey == null
+            sheetKey = s
+            sheet.removeAllViews()
+            when {
+                v.second != null -> secondCall(v.second)
+                v.phase == Phase.SIM -> bottom("Mit welcher SIM anrufen?", anim, false) { simRows(v) }
+                s == null -> {}
+                sh == "more" -> bottom("Ton über", anim) { moreRows(v) }
+                sh == "note" -> bottom("Notiz zu ${v.p.name}", anim) { noteBox(v) }
+                else -> bottom("Ablehnen mit Nachricht", anim) { quickRows(context, v, act) }
+            }
+        }
+        live.forEach { it(v) }
+    }
+
+    fun tick() = vm?.let { v -> live.forEach { it(v) } }
+
+    private fun collapse(v: CallVm, f: FrameLayout) {
+        if (v.canPop) f.put(iconBtn(context, I.down, 44, 22f, "Als Pop-up zeigen") { act(A.POP, null) }, 44, 44, l = 20, t = 8)
+    }
+
+    private fun title(l: LinearLayout, v: CallVm, size: Float) {
+        val st = text(context, "", 17f, Ui.c.ink2, center = true)
+        l.add(st, MATCH)
+        live.add { st.text = if (it.phase == Phase.RING) listOf("Eingehender Anruf", it.p.label).filter { s -> s.isNotEmpty() }.joinToString(" · ") else statusOf(it) }
+        val len = v.p.name.length
+        val fs = if (len > 24) size * 0.62f else if (len > 16) size * 0.78f else size
+        l.add(text(context, v.p.name, fs, w = 300, center = true, lines = 2), MATCH, t = 6)
+    }
+
+    private fun ring(v: CallVm) = FrameLayout(context).apply {
+        put(col(context, Gravity.CENTER_HORIZONTAL) {
+            pad(20, 60, 20, 24)
+            clipToPadding = false
+            title(this, v, 46f)
+            add(FrameLayout(context).apply { put(Avatar(context, 188f, 76f, 32f).set(v.p), WRAP, WRAP, Gravity.CENTER) }, MATCH, 0, 1f, t = 8, b = 8)
+            add(row(context) {
+                add(pill(context, "Nachricht", 15f, I.msg) { act(A.SHEET, "quick") }, WRAP, 44)
+                add(pill(context, "Erinnern", 15f, I.clock) { act(A.REMIND, null) }, WRAP, 44, l = 10)
+            }, b = if (v.swipe) 32 else 36)
+            if (v.swipe) {
+                add(Slide(context, "Zum Annehmen wischen") { act(A.ACCEPT, null) }, 330, 84)
+                add(text(context, "Ablehnen", 17f, Ui.c.not, 500, center = true).apply {
+                    background = tapShape(0, 0, PILL)
+                    pad(24, 0, 24, 0)
+                    tap("Ablehnen") { act(A.DECLINE, null) }
+                }, WRAP, 48, t = 8)
+            } else add(row(context) {
+                add(big(false, "Ablehnen", A.DECLINE), 84)
+                add(View(context), 0, 1, 1f)
+                add(big(true, "Annehmen", A.ACCEPT), 84)
+            }, 290)
+        })
+        collapse(v, this)
+    }
+
+    private fun big(ok: Boolean, s: String, a: A) = col(context, Gravity.CENTER_HORIZONTAL) {
+        add(callBtn(context, ok, 84, 38f, s) { act(a, null) }, 84, 84)
+        add(text(context, s, 15f).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 8)
+    }
+
+    private fun talk(v: CallVm) = FrameLayout(context).apply {
+        put(col(context, Gravity.CENTER_HORIZONTAL) {
+            pad(20, 60, 20, 24)
+            clipToPadding = false
+            if (v.other == null) {
+                title(this, v, 38f)
+                add(FrameLayout(context).apply {
+                    val a = Avatar(context, 148f, 58f, 28f).set(v.p)
+                    val ic = svgPath(I.pause)
+                    live.add { a.icon = if (it.phase == Phase.HOLD) ic else null; a.dim = if (it.phase == Phase.HOLD) 0.6f else 1f }
+                    put(a, WRAP, WRAP, Gravity.CENTER)
+                }, MATCH, 0, 1f, t = 8, b = 8)
+            } else {
+                add(two(v, v.other), MATCH, WRAP, t = 8)
+                add(View(context), 1, 0, 1f)
+            }
+            for ((i, r) in listOf(listOf("spk", "mute", "hold"), listOf("keys", "add", "note"), listOf("msg", "", "more")).withIndex())
+                add(row(context, Gravity.TOP) {
+                    clipChildren = false
+                    for ((j, k) in r.withIndex()) {
+                        val b: View = if (k.isEmpty()) col(context, Gravity.CENTER_HORIZONTAL) {
+                            add(callBtn(context, false, 76, 34f, "Auflegen") { act(A.HANG, null) }, 76, 76)
+                            add(text(context, "Auflegen", 13f).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 6)
+                        } else control(context, k, 76, 32f, 13f, false, live, act)
+                        add(b, 88, WRAP, l = if (j == 0) 0 else 28)
+                    }
+                }, t = if (i == 0) 0 else if (Ui.small) 10 else 18)
+        })
+        collapse(v, this)
+    }
+
+    private fun two(v: CallVm, o: Person) = col(context) {
+        add(row(context) {
+            pad(16, 16, 16, 16)
+            background = Shape(Ui.c.gl, Ui.c.st, 26f)
+            add(Avatar(context, 60f, 22f).set(v.p), r = 14)
+            add(col(context) {
+                add(text(context, v.p.name, 22f, w = 500), MATCH)
+                val t = text(context, "", 15f, Ui.c.okt)
+                add(t, MATCH, t = 2)
+                live.add { t.text = statusOf(it) }
+            }, 0, WRAP, 1f)
+        }, MATCH)
+        add(row(context) {
+            pad(16, 12, 16, 12)
+            background = Shape(Ui.c.gl, Ui.c.st, 26f)
+            add(Avatar(context, 44f, 16f).set(o).apply { dim = 0.6f }, r = 14)
+            add(col(context) {
+                add(text(context, o.name, 17f, Ui.c.ink2), MATCH)
+                add(text(context, "Gehalten", 13f, Ui.c.mut), MATCH, t = 2)
+            }, 0, WRAP, 1f)
+        }, MATCH, t = 10)
+        add(row(context) {
+            add(pill(context, "Tauschen", 15f, I.swap, 20f, w = 500) { act(A.SWAP, null) }, 0, 50, 1f)
+            if (v.canMerge) add(pill(context, "Verbinden", 15f, I.merge, 20f, w = 500) { act(A.MERGE, null) }, 0, 50, 1f, l = 10)
+        }, MATCH, t = 10)
+    }
+
+    private fun pad(v: CallVm) = FrameLayout(context).apply {
+        put(col(context, Gravity.CENTER_HORIZONTAL) {
+            pad(20, 60, 20, 24)
+            title(this, v, 38f)
+            val out = text(context, tones.ifEmpty { " " }, 34f, w = 300, center = true)
+            add(out, MATCH, 0, 1f)
+            add(Pad(context, 76, 30, 14) { c -> tones = (tones + c).takeLast(14); out.text = tones; act(A.TONE, c) })
+            add(row(context) {
+                add(View(context), 76, 1)
+                add(callBtn(context, false, 76, 34f, "Auflegen") { act(A.HANG, null) }, 76, 76, l = 30)
+                add(text(context, "Schließen", 14f, center = true).apply {
+                    background = tapShape(0, 0, PILL)
+                    tap("Tasten schließen") { act(A.SHEET, "") }
+                }, 76, 76, l = 30)
+            }, t = 14)
+        })
+        collapse(v, this)
+    }
+
+    private fun ended(v: CallVm) = col(context, Gravity.CENTER_HORIZONTAL) {
+        pad(20, 60, 20, 24)
+        title(this, v, 38f)
+        add(FrameLayout(context).apply { put(Avatar(context, 148f, 58f, 28f).set(v.p), WRAP, WRAP, Gravity.CENTER) }, MATCH, 0, 1f, t = 8, b = 8)
+        add(row(context, Gravity.TOP) {
+            clipChildren = false
+            for ((i, x) in listOf(Triple("Nochmal", I.phone, A.REDIAL), Triple("Nachricht", I.msg, A.MESSAGE), Triple("Notiz", I.note, A.NOTE)).withIndex())
+                add(Toggle(context, 76, 30f, 13f, false) { if (x.third == A.NOTE) act(A.SHEET, "note") else act(x.third, null) }.set(x.second, x.first, false), 88, WRAP, l = if (i == 0) 0 else 28)
+        }, b = 36)
+        add(pill(context, "Fertig", 17f, fill = Ui.c.ac, stroke = 0, color = Ui.c.aci, w = 500) { act(A.DONE, null) }, MATCH, 56)
+    }
+
+    /* ---------- Karten und Menüs über dem Gespräch ---------- */
+
+    private fun secondCall(p: Person) {
+        val host = PopHost(context, 36f)
+        host.pad(12, 6, 12, 32)
+        host.put(col(context) {
+            pad(16, 16, 16, 12)
+            background = Shape(Ui.c.pop, Ui.c.popSt, 36f)
+            isClickable = true
+            add(row(context) {
+                add(Avatar(context, 52f, 19f).set(p), r = 12)
+                add(col(context) {
+                    add(text(context, p.name, 17f, w = 500), MATCH)
+                    add(text(context, "Zweiter Anruf", 13f, Ui.c.mut), MATCH, t = 2)
+                }, 0, WRAP, 1f)
+            }, MATCH, b = 14)
+            add(pill(context, "Halten und annehmen", 16f, fill = Ui.c.ok, stroke = 0, color = Ui.c.white, w = 500) { act(A.TAKE_HOLD, null) }, MATCH, 50)
+            add(pill(context, "Beenden und annehmen", 16f, fill = Ui.c.inPop, stroke = Ui.c.inPopSt, w = 500) { act(A.TAKE_END, null) }, MATCH, 50, t = 8)
+            add(pill(context, "Ablehnen", 16f, fill = 0, stroke = 0, color = Ui.c.not, w = 500) { act(A.REFUSE, null) }, MATCH, 46, t = 4)
+        }, MATCH, WRAP)
+        sheet.put(host, MATCH, WRAP)
+        host.translationY = -px(320f)
+        host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
+    }
+
+    private fun bottom(title: String, anim: Boolean, closable: Boolean = true, body: () -> View) {
+        val scrim = View(context)
+        scrim.setBackgroundColor(0x66000000)
+        sheet.put(scrim)
+        // Abdunklung reicht auch unter Status- und Navigationsleiste.
+        (scrim.layoutParams as LayoutParams).setMargins(0, -top0, 0, -bot0)
+        sheet.clipToPadding = false
+        scrim.tap(if (closable) "Schließen" else null, false) { if (closable) act(A.SHEET, "") }
+        val box = panel(context, title, body())
+        sheet.put(box, MATCH, WRAP, Gravity.BOTTOM, 12, 12, 12, 12)
+        if (anim) {
+            scrim.alpha = 0f
+            scrim.animate().alpha(1f).setDuration(250).start()
+            box.translationY = px(420f)
+            box.animate().translationY(0f).setDuration(450).setInterpolator(ease).start()
+        }
+    }
+
+    private fun moreRows(v: CallVm) = col(context) {
+        add(row(context) {
+            for ((i, r) in v.routes.take(4).withIndex()) {
+                val c = Ui.c
+                val fg = if (r.on) (if (c.dark) c.bg else c.white) else c.ink
+                add(col(context, Gravity.CENTER) {
+                    background = if (r.on) tapShape(c.ink, 0, 22f) else tapShape(c.inPop, c.inPopSt, 22f)
+                    pad(4, 0, 4, 0)
+                    add(Icon(context, r.icon, 25f, fg))
+                    add(text(context, r.name, 11.5f, fg, center = true), MATCH, t = 7)
+                    tap(if (r.on) "${r.name}, ausgewählt" else r.name) { act(A.ROUTE, r.id) }
+                }, 0, 78, 1f, l = if (i == 0) 0 else 6)
+            }
+        }, MATCH, b = 12)
+        add(rows(context, listOf(
+            Item("Notiz zum Gespräch", I.note) { act(A.SHEET, "note") },
+            Item("Kontakt anzeigen", I.user) { act(A.CONTACT, null) },
+            Item("Nachricht senden", I.msg) { act(A.MESSAGE, null) },
+            Item("Nummer sperren", I.block) { act(A.BLOCK, null) }
+        ), true), MATCH)
+    }
+
+    private fun simRows(v: CallVm) = rows(context, v.sims.mapIndexed { i, s -> Item(s, I.phone) { act(A.SIM, i) } }, true)
+
+    private fun noteBox(v: CallVm) = col(context) {
+        val e = field(context, "Schreib etwas auf …", v.note, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, 5)
+        e.background = Shape(Ui.c.inPop, Ui.c.inPopSt, 22f)
+        e.pad(16, 14, 16, 14)
+        add(e, MATCH, 128)
+        add(pill(context, "Sichern", 17f, fill = Ui.c.ac, stroke = 0, color = Ui.c.aci, w = 500) { act(A.NOTE, e.text.toString().trim()) }, MATCH, 52, t = 12)
+    }
+}
+
+/** Knopf zum Wischen am Sperrbildschirm. */
+class Slide(ctx: Context, s: String, private val done: () -> Unit) : FrameLayout(ctx) {
+    private val label = text(ctx, s, 17f, Ui.c.ink2, center = true)
+    private val knob = iconKnob(ctx)
+    private var x0 = 0f
+
+    init {
+        background = Shape(Ui.c.gl, Ui.c.st, PILL)
+        contentDescription = "Annehmen"
+        put(label, l = 84, r = 24)
+        put(knob, 72, 72, l = 6, t = 6)
+        // Nur für TalkBack (Doppeltipp nimmt an) – normales Antippen macht nichts.
+        isClickable = true
+    }
+
+    private fun iconKnob(ctx: Context) = FrameLayout(ctx).apply {
+        background = Shape(Ui.c.ok, 0, PILL)
+        put(Icon(ctx, I.phone, 34f, Ui.c.white, true), WRAP, WRAP, Gravity.CENTER)
+    }
+
+    override fun performClick(): Boolean { done(); return true }
+
+    override fun onInterceptTouchEvent(e: MotionEvent) = true
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val max = (width - knob.width - 2 * px(6f))
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (e.x > knob.right + px(24f)) return false
+                x0 = e.x
+                parent.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = (e.x - x0).coerceIn(0f, max)
+                knob.translationX = dx
+                label.alpha = (1 - dx / (max * 0.6f)).coerceIn(0f, 1f)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (e.actionMasked == MotionEvent.ACTION_UP && knob.translationX > max * 0.75f) {
+                    knob.animate().translationX(max).setDuration(100).start()
+                    done()
+                } else {
+                    knob.animate().translationX(0f).setDuration(260).setInterpolator(ease).start()
+                    label.animate().alpha(1f).setDuration(260).start()
+                }
+            }
+        }
+        return true
+    }
+}
+
+/* ===================== Gemeinsam mit der App ===================== */
+
+/** Zifferntasten 1–9, *, 0, #. */
+class Pad(ctx: Context, size: Int, gapX: Int, gapY: Int, long: ((Char) -> Boolean)? = null, f: (Char) -> Unit) : LinearLayout(ctx) {
+    init {
+        orientation = VERTICAL
+        clipChildren = false
+        val sub = listOf("", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", "")
+        for (y in 0..3) add(row(ctx) {
+            clipChildren = false
+            for (x in 0..2) {
+                val c = "123456789*0#"[y * 3 + x]
+                val k = col(ctx, Gravity.CENTER) {
+                    background = tapShape(Ui.c.gl, Ui.c.st, PILL)
+                    add(text(ctx, c.toString(), 34f, w = 300, center = true).apply { if (c == '*') translationY = px(5f) })
+                    val s = sub[y * 3 + x]
+                    if (s.isNotEmpty()) add(text(ctx, s, 11f, Ui.c.mut, 500, center = true).apply { letterSpacing = 0.12f }, t = -2)
+                    tap(c.toString()) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        f(c)
+                    }
+                    if (long != null) setOnLongClickListener { long(c) }
+                }
+                add(k, size, size, l = if (x == 0) 0 else gapX)
+            }
+        }, t = if (y == 0) 0 else gapY)
+    }
+}
+
+class Item(val name: String, val icon: String? = null, val value: String = "", val color: Int? = null, val sub: String = "", val go: () -> Unit)
+
+/** Gruppe antippbarer Zeilen in einer runden Karte. */
+fun rows(ctx: Context, items: List<Item>, inPop: Boolean = false, chevron: Boolean = false): LinearLayout = col(ctx) {
+    val c = Ui.c
+    for ((i, it) in items.withIndex()) {
+        val r = FrameLayout(ctx)
+        val up = i > 0
+        val down = i < items.size - 1
+        r.background = tapShape(if (inPop) c.inPop else c.gl, if (inPop) c.inPopSt else c.st, if (inPop) 24f else 26f, up, down)
+        if (up) r.put(View(ctx).apply { setBackgroundColor(c.hair) }, MATCH, 1, l = 1, r = 1)
+        r.put(row(ctx) {
+            pad(16, 8, 16, 8)
+            minimumHeight = dp(56)
+            if (it.icon != null) add(Icon(ctx, it.icon, 23f, it.color ?: c.act), r = 14)
+            add(col(ctx) {
+                if (it.sub.isNotEmpty()) add(text(ctx, it.sub, 13f, c.mut), MATCH, b = 2)
+                add(text(ctx, it.name, 17f, it.color ?: c.ink, lines = 3), MATCH)
+            }, 0, WRAP, 1f)
+            if (it.value.isNotEmpty()) add(text(ctx, it.value, 15f, c.mut), l = 8)
+            if (chevron) add(Icon(ctx, I.right, 18f, c.faint), l = 6)
+        }, MATCH, WRAP)
+        r.tap(null, false, it.go)
+        add(r, MATCH)
+    }
+}
+
+/** Karte, die von unten kommt. */
+fun panel(ctx: Context, title: String, body: View): LinearLayout = col(ctx) {
+    pad(12, 10, 12, 12)
+    background = Shape(Ui.c.pop, Ui.c.popSt, 36f)
+    isClickable = true
+    add(View(ctx).apply { background = Shape(Ui.c.faint, 0, PILL) }, 36, 5, g = Gravity.CENTER_HORIZONTAL)
+    add(text(ctx, title, 13f, Ui.c.mut, 500), MATCH, l = 4, t = 14, b = 10, r = 4)
+    add(body, MATCH)
+}

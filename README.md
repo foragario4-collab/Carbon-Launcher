@@ -1,40 +1,45 @@
-# Carbon Launcher
+# Carbon Telefon
 
-Der Startbildschirm von **Carbon OS** – ruhig, weich, im Apple-Look. Läuft auf GrapheneOS (ohne Google-Dienste) und jedem Android ab Version 10.
-
-Carbon OS · basiert auf GrapheneOS.
-
-## Was Version 0.1 kann
-
-- Startbildschirm mit Uhr-Widget, mehreren Seiten, Seiten-Punkten und Dock (4 Apps)
-- Alle Apps: Nach oben wischen, Suche, A–Z-Leiste
-- Echte App-Icons werden automatisch in den Carbon-Stil umgewandelt (oder Original, einstellbar)
-- Hell/Dunkel (oder wie das System), Akzentfarbe, 4 oder 5 Spalten, Dock mit/ohne Namen
-- Lange drücken auf eine App: zum Startbildschirm, ins Dock, App-Info, Deinstallieren
-- Lange drücken auf eine freie Stelle: Einstellungen
-- Nach unten wischen: Benachrichtigungen
-
-## Einmalig einrichten: Signierschlüssel
-
-Die App wird immer mit demselben geheimen Schlüssel signiert. Er liegt nicht im Repo, sondern in GitHub:
-**Settings → Secrets and variables → Actions → New repository secret**
-
-- `SIGNING_KEYSTORE` – Inhalt der Datei `SIGNING_KEYSTORE.txt`
-- `SIGNING_PASSWORD` – Inhalt der Datei `SIGNING_PASSWORD.txt`
-
-Die beiden Dateien gut aufheben (nicht ins Repo hochladen). Ohne denselben Schlüssel lassen sich später keine Updates über die alte Version installieren.
-
-## Updates
-
-In den Einstellungen (lange auf eine freie Stelle drücken) gibt es **Nach Updates suchen**.
-Ein Tipp prüft, lädt und installiert die neueste Version von GitHub.
-Beim ersten Mal fragt Android einmalig, ob Carbon Apps installieren darf – danach laufen Updates ohne Nachfrage (ab Android 12).
+Die Telefon-App von **Carbon OS**: Anrufe als Pop-up von oben oder im Vollbild, Kontakte, Anrufliste und Ziffern. Für GrapheneOS und jedes Android ab Version 12. Ohne Google-Dienste, ohne Internetzugriff.
 
 ## APK bekommen
 
-1. Den Ordner in ein neues GitHub-Repository hochladen (z. B. `Carbon-Launcher`).
-2. Unter **Actions** baut GitHub die App automatisch („APK bauen“).
-3. Wenn der Lauf grün ist: unter **Releases** die neueste `Carbon-Launcher.apk` herunterladen und installieren.
-4. In der App unten „Als Standard-Startbildschirm festlegen“ tippen und **Carbon** wählen.
+Unter **Releases** liegt immer die neueste `Carbon-Telefon.apk`. Nach jeder Änderung baut GitHub unter **Actions** von selbst eine neue.
 
-Updates lassen sich einfach über die alte Version installieren (immer derselbe Signierschlüssel aus den Secrets).
+Der frühere Carbon Launcher liegt vollständig im Zweig `launcher-sicherung`.
+
+## Erster Start
+
+Die App zeigt „Einrichtung“. Dort der Reihe nach auf **Erlauben** tippen:
+
+- Standard-Telefon-App
+- Telefon, Kontakte, Anrufliste
+- Pop-up über anderen Apps
+- Mitteilungen
+- Geräte in der Nähe (Namen von Kopfhörer und Auto)
+
+Blockiert Android einen Punkt mit „Eingeschränkte Einstellung“ oder „Zugriff verweigert“:
+**Einstellungen → Apps → Telefon → drei Punkte oben rechts → Eingeschränkte Einstellungen zulassen**, dann noch einmal versuchen.
+
+Zurück zur alten Telefon-App geht es jederzeit unter **Einstellungen → Apps → Standard-Apps → Telefon-App**.
+
+## Updates: Signierschlüssel
+
+Die App wird mit dem Schlüssel aus den Secrets `SIGNING_KEYSTORE` und `SIGNING_PASSWORD` signiert. So lassen sich Updates einfach über die alte Version installieren.
+
+## Gespräche aufnehmen
+
+Android gibt den Ton eines Telefonats nur vorinstallierten System-Apps. Deshalb gibt es hier keine Aufnahme. Als System-App in einem eigenen Carbon-OS-Build wäre sie möglich.
+
+## Aufbau
+
+| Datei | Inhalt |
+|---|---|
+| `CallService.kt` | Verbindung zum System, Pop-up-Fenster, Mitteilung, Ton-Ausgabe |
+| `Hub.kt` | Zustand aller Anrufe, alle Knöpfe |
+| `CallUi.kt` | Pop-up, Mini-Leiste, Vollbild |
+| `AppUi.kt` | Anrufe, Kontakte, Ziffern, Einstellungen |
+| `Kit.kt` | Farben, Symbole, Flächen, Knöpfe |
+| `Repo.kt` | Kontakte, Anrufliste, gesperrte Nummern |
+
+Schrift: Google Sans Flex, SIL Open Font License 1.1 (siehe `FONT-LIZENZ.txt`).

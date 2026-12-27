@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "CarbonLauncher"
+rootProject.name = "CarbonTelefon"
 include(":app")
