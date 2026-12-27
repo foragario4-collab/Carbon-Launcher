@@ -281,6 +281,10 @@ class MainActivity : Activity(), Host {
         view.askNotch()
     }
 
+    override val iconNames get() = AppIcon.names
+    override fun iconPicture(i: Int) = AppIcon.picture(this, i)
+    override fun icon() = AppIcon.current(this)
+    override fun setIcon(i: Int) = AppIcon.set(this, i)
     override val version get() = BuildConfig.VERSION_NAME
     override fun update(status: (String) -> Unit) = Updater.start(this, status)
     override fun voicemail() { Dial.voicemail(this) }

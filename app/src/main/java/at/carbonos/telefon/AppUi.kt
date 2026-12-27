@@ -19,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 
 data class Num(val number: String, val label: String, val type: Int, val dataId: Long = 0)
 
@@ -76,6 +77,10 @@ interface Host {
     fun notchOpen()
     fun notchHelp()
     fun notchNever()
+    val iconNames: List<String>
+    fun iconPicture(i: Int): Drawable?
+    fun icon(): Int
+    fun setIcon(i: Int)
     val version: String
     fun testSecs(): Int
     fun test(kind: Int, secs: Int)
@@ -803,6 +808,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             Item("Erinnern nach", value = span(m)) { remindSheet() },
             Item("Gesperrte Nummern", value = h.blocked().size.toString()) { push { blockedList() } },
             Item("Einrichtung", value = if (open == 0) "Fertig" else "$open offen") { push { setup() } },
+            Item("App-Symbol", value = h.iconNames[h.icon()]) { push { iconPage() } },
             Item("Testanruf") { testSheet() }
         ), chevron = true), MATCH, b = 20)
         val state = text(context, "", 15f, c.act, 500)
@@ -817,6 +823,30 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         }, MATCH, 64, l = 16, r = 16)
         up.tap("Nach Updates suchen", false) { h.update { state.text = it } }
         add(up, MATCH, 64)
+    }
+
+    private fun iconPage(): View = scroll {
+        add(bar(), MATCH)
+        add(text(context, "App-Symbol", 34f), MATCH, t = 16, b = 8)
+        add(text(context, "Der Startbildschirm braucht nach dem Wechsel ein paar Sekunden. Liegt das Symbol dort fest, musst du es eventuell neu hinziehen.", 15f, c.mut, lines = 4), MATCH, b = 20)
+        val box = col(context)
+        fun draw() {
+            box.removeAllViews()
+            val now = h.icon()
+            for ((k, line) in h.iconNames.indices.chunked(3).withIndex()) box.add(row(context, Gravity.TOP) {
+                for ((j, i) in line.withIndex()) add(col(context, Gravity.CENTER) {
+                    val on = i == now
+                    background = tapShape(if (on) c.thick else c.gl, if (on) c.ac else c.st, 26f)
+                    val pic = View(context)
+                    pic.background = h.iconPicture(i)
+                    add(pic, 72, 72)
+                    add(text(context, h.iconNames[i], 13f, if (on) c.act else c.ink, if (on) 500 else 400, center = true), MATCH, t = 10)
+                    tap(if (on) "${h.iconNames[i]}, ausgewählt" else h.iconNames[i]) { if (!on) { h.setIcon(i); draw() } }
+                }, 0, 132, 1f, l = if (j == 0) 0 else 10)
+            }, MATCH, t = if (k == 0) 0 else 10)
+        }
+        draw()
+        add(box, MATCH)
     }
 
     private var asking = false
