@@ -3,10 +3,7 @@ package at.carbonos.telefon
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.RectF
-import android.hardware.display.DisplayManager
 import android.os.Bundle
-import android.view.Display
 import android.view.View
 import android.view.WindowManager
 
@@ -44,32 +41,11 @@ class CallActivity : Activity() {
         view = FullView(this) { a, x -> Hub.act(this, a, x) }
         view.setOnApplyWindowInsetsListener { _, i ->
             view.insets(i.systemWindowInsetTop, i.systemWindowInsetBottom)
-            val cam = camera()
-            view.camera(cam)
-            // Auf dem Schwarz rund um die Kamera braucht die Statusleiste helle Zeichen.
-            if (!Ui.c.dark) window.decorView.systemUiVisibility = window.decorView.systemUiVisibility.let {
-                if (cam != null) it and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() else it or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            }
             i
         }
         setContentView(view)
         Hub.listen(changed)
         render()
-    }
-
-    /** Wo die Kamera im Bildschirm sitzt. null = keine da oder das Handy liegt quer. */
-    private fun camera(): FloatArray? {
-        val m = resources.displayMetrics
-        if (m.widthPixels > m.heightPixels || isInMultiWindowMode) return null
-        val cut = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.cutout ?: return null
-        val b = RectF()
-        cut.cutoutPath?.computeBounds(b, true)
-        if (b.isEmpty || b.top > cut.safeInsetTop) b.set(cut.boundingRectTop)
-        // Eine breite Notch gehört zum Rand, dort würde ein runder Verlauf nicht passen.
-        if (b.isEmpty || b.width() > px(70f)) return null
-        // Reicht die Angabe bis zur Oberkante, ist nur die Breite verlässlich.
-        val r = b.width() / 2
-        return floatArrayOf(b.centerX(), if (b.top > px(2f)) b.centerY() else maxOf(r, cut.safeInsetTop / 2f), r)
     }
 
     override fun onNewIntent(i: Intent) {

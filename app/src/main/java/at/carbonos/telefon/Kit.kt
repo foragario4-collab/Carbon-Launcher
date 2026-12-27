@@ -13,6 +13,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -178,7 +179,8 @@ fun field(ctx: Context, hint: String, value: String, type: Int, lines: Int = 1):
 /* ---------- Flächen ---------- */
 
 /** Runde Fläche mit feinem Rand. up/down: Zeile einer Gruppe, die nach oben/unten weitergeht. */
-class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = false, val down: Boolean = false, val low: Int = 0) : Drawable() {
+/** cam: Kamera innerhalb der Fläche (Mitte x, Mitte y, Radius in Pixeln). Dann läuft fill von ihr aus in alle Richtungen weich nach low. */
+class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = false, val down: Boolean = false, val low: Int = 0, val cam: FloatArray? = null) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val q = RectF()
     override fun draw(canvas: Canvas) {
@@ -195,7 +197,8 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
             p.style = Paint.Style.FILL
             p.color = fill
             // Nach unten etwas heller: gibt der Fläche Tiefe.
-            if (low != 0) p.shader = LinearGradient(0f, q.top + q.height() * 0.35f, 0f, q.bottom, fill, low, Shader.TileMode.CLAMP)
+            if (low != 0 && cam != null) p.shader = fromCam(cam)
+            else if (low != 0) p.shader = LinearGradient(0f, q.top + q.height() * 0.35f, 0f, q.bottom, fill, low, Shader.TileMode.CLAMP)
             canvas.drawRoundRect(q, rad, rad, p)
             p.shader = null
         }
@@ -206,6 +209,21 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
             canvas.drawRoundRect(q, rad, rad, p)
         }
         canvas.restore()
+    }
+    private fun fromCam(k: FloatArray): RadialGradient {
+        val x = q.left + k[0]
+        val y = q.top + k[1]
+        val far = Math.hypot(maxOf(x - q.left, q.right - x).toDouble(), (q.bottom - y).toDouble()).toFloat()
+        val solid = min(0.6f, (k[2] + px(12f)) / far)
+        // Weiche Kurve, damit man nirgends einen Ring sieht.
+        val at = FloatArray(14) { i -> if (i == 0) 0f else solid + (1 - solid) * (i - 1) / 12f }
+        val col = IntArray(14) { i ->
+            val t = if (i == 0) 0f else (i - 1) / 12f
+            val m = t * t * (3 - 2 * t)
+            fun mix(s: Int) = ((fill shr s and 255) + ((low shr s and 255) - (fill shr s and 255)) * m).toInt() shl s
+            0xFF000000.toInt() or mix(16) or mix(8) or mix(0)
+        }
+        return RadialGradient(x, y, far, col, at, Shader.TileMode.CLAMP)
     }
     override fun setAlpha(alpha: Int) {}
     override fun setColorFilter(colorFilter: ColorFilter?) {}
@@ -491,10 +509,6 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
 class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
     // hideCam: oben echtes Schwarz, in dem die Kamera verschwindet. Läuft nach unten unsichtbar in den Hintergrund aus.
     private var top: LinearGradient? = null
-    private var spot: LinearGradient? = null
-    /** Kamera in Pixeln: Mitte links, Mitte oben, Radius. Im hellen Modus ist es bis dorthin schwarz und läuft dann ins Helle aus. */
-    var cam: FloatArray? = null
-        set(v) { field = v; build(); invalidate() }
     private val fills = ArrayList<Pair<Path, LinearGradient>>()
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     var tint = Ui.c.waveTint
@@ -508,13 +522,6 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
         fills.clear()
         if (width == 0 || height == 0) return
         top = if (hideCam && Ui.c.dark) LinearGradient(0f, px(90f), 0f, px(260f), 0xFF000000.toInt(), Ui.c.bg, Shader.TileMode.CLAMP) else null
-        spot = cam?.takeIf { hideCam && !Ui.c.dark }?.let {
-            val solid = it[1] + it[2] + px(4f)
-            // Weiche Kurve statt geradem Verlauf, sonst sieht man oben und unten eine Kante.
-            val at = FloatArray(17) { i -> i / 16f }
-            val col = IntArray(17) { i -> val k = i / 16f; alpha(0, (255 * (1 - k * k * (3 - 2 * k))).toInt()) }
-            LinearGradient(0f, solid, 0f, solid + px(FADE), col, at, Shader.TileMode.CLAMP)
-        }
         val sx = width / 390f; val sy = height / 844f
         val a = if (Ui.c.dark) 0x2B else 0x42
         for (w in list) {
@@ -551,19 +558,9 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
             p.color = alpha(tint, if (Ui.c.dark) 0x42 else 0x66)
             canvas.drawPath(path, p)
         }
-        val s = spot
-        val k = cam
-        if (s != null && k != null) {
-            p.style = Paint.Style.FILL
-            p.color = Color.WHITE
-            p.shader = s
-            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), k[1] + k[2] + px(FADE + 4f)), 0f, 0f, p)
-            p.shader = null
-        }
     }
 
     private companion object {
-        const val FADE = 58f
         fun w(top: Float, vararg f: Float) = f to top
         val list = listOf(
             w(208f, -20f, 250f, 70f, 170f, 150f, 350f, 250f, 260f, 350f, 170f, 390f, 170f, 430f, 210f),

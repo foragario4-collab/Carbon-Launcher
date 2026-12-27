@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.text.InputType
@@ -68,10 +69,11 @@ fun statusOf(v: CallVm): String {
 /**
  * Gibt seinem ersten Kind Tiefe: weicher Schatten, Lichtkante wie bei Glas und innen eine leichte Wölbung.
  * glow: Farbe für die indirekte Beleuchtung, rundherum überall gleich hell (0 = keine).
+ * cam: Dort sitzt die Kamera (Mitte x, Mitte y, Radius). Die Stelle bleibt trotz Lichteffekten echt schwarz.
  * black: Fläche bleibt echtes Schwarz, ohne Aufhellung innen. Auf OLED sind die Pixel dort aus.
  * power: wie kräftig sie ist. moving: atmet langsam, solange es klingelt.
  */
-class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false, private val power: Float = 1f, private val black: Boolean = false) : FrameLayout(ctx) {
+class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false, private val power: Float = 1f, private val black: Boolean = false, private val cam: FloatArray? = null) : FrameLayout(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val q = RectF()
@@ -148,6 +150,17 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
             // Ringe liegen komplett innen, bis knapp an den Rand.
             p.shader = bulge
             for (i in 1..5) ring(canvas, px(i * 1.25f + 0.5f), px(i * 2.5f))
+        }
+        // Das Licht vom Rand darf die Kamera nicht berühren, sonst sieht man ihren Kreis.
+        if (cam != null && !black) {
+            val x = q.left + cam[0]
+            val y = q.top + cam[1]
+            val far = cam[2] + px(7f)
+            p.style = Paint.Style.FILL
+            p.color = 0xFFFFFFFF.toInt()
+            p.shader = RadialGradient(x, y, far, intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt(), 0), floatArrayOf(0f, (cam[2] + px(1.5f)) / far, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(x, y, far, p)
+            p.shader = null
         }
         if (glow == 0) {
             p.shader = edge
@@ -241,9 +254,13 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             mode = m
             live.clear()
             removeAllViews()
+            // Kamera innerhalb der Fläche. Bei sehr breiter Notch oder ohne Kamera gibt es keinen Punkt, um den es schwarz sein muss.
+            val cam = notch?.takeIf { m != Pop.MINI && it.cam <= 70 }?.let {
+                floatArrayOf(px(it.cx - Notch.GAP - maxOf(0f, (Ui.w - 460f) / 2)), px((it.mid - Notch.GAP).toFloat()), px(it.cam / 2f))
+            }
             val host = PopHost(context, notch?.r ?: 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
                 if (notch != null || m == Pop.RING || m == Pop.QUICK) v.p.color else 0,
-                moving && (m == Pop.RING || m == Pop.QUICK), if (m == Pop.RING || m == Pop.QUICK) 1f else 0.62f, notch != null)
+                moving && (m == Pop.RING || m == Pop.QUICK), if (m == Pop.RING || m == Pop.QUICK) 1f else 0.62f, notch != null && m == Pop.MINI, cam)
             val inside = notch != null && (m != Pop.MINI || notch.touch)
             when {
                 notch == null -> host.pad(12, 6, 12, 32)
@@ -265,7 +282,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 val y = if (beside) side - 2 else (if (notch.touch) notch.mid + notch.cam.coerceAtMost(60) / 2 + 6 else notch.top + 8) - Notch.GAP
                 body.pad(side, maxOf(y, side - 2), side, side)
             }
-            body.background = Shape(if (notch != null) BLACK else Ui.c.pop, 0, notch?.r ?: 36f, low = if (m == Pop.MINI || notch != null) 0 else Ui.c.popLow)
+            body.background = Shape(if (notch != null) BLACK else Ui.c.pop, 0, notch?.r ?: 36f, low = if (m == Pop.MINI) 0 else Ui.c.popLow, cam = cam)
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
             put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
@@ -545,8 +562,6 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         sheet.clipToPadding = false
         sheet.clipChildren = false
     }
-
-    fun camera(at: FloatArray?) { waves.cam = at }
 
     /** Abstände für Statusleiste, Kamera, Navigation und Tastatur (in Pixeln). */
     fun insets(top: Int, bottom: Int) {
