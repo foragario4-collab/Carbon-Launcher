@@ -146,7 +146,7 @@ class MainActivity : Activity(), Host {
         add(Step("Standard-Telefon-App", "Nur so kann die App Anrufe annehmen, pausieren und verbinden.", isDialer()) {
             startActivityForResult(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_DIALER), 2)
         })
-        add(Step("Telefon, Kontakte, Anrufliste", "Bleibt alles auf dem Handy. Die App hat keinen Internetzugriff.", base.all { has(it) }) { ask(*base) })
+        add(Step("Telefon, Kontakte, Anrufliste", "Bleibt alles auf dem Handy. Ins Internet geht die App nur, wenn du nach Updates suchst.", base.all { has(it) }) { ask(*base) })
         add(Step("Pop-up über anderen Apps", "Damit der Anruf von oben erscheint, egal was gerade offen ist.", Settings.canDrawOverlays(this@MainActivity)) {
             Dial.open(this@MainActivity, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", packageName, null)))
         })
@@ -240,6 +240,8 @@ class MainActivity : Activity(), Host {
     override fun setRemindMinutes(m: Int) { Prefs.remind = m }
     override fun quick() = Prefs.quick
     override fun setQuick(l: List<String>) { Prefs.quick = l }
+    override val version get() = BuildConfig.VERSION_NAME
+    override fun update(status: (String) -> Unit) = Updater.start(this, status)
     override fun voicemail() { Dial.voicemail(this) }
     override fun hideKeyboard(v: View) { getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0) }
     override fun showKeyboard(v: View) {

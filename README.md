@@ -1,6 +1,6 @@
 # Carbon Telefon
 
-Die Telefon-App von **Carbon OS**: Anrufe als Pop-up von oben oder im Vollbild, Kontakte, Anrufliste und Ziffern. Für GrapheneOS und jedes Android ab Version 12. Ohne Google-Dienste, ohne Internetzugriff.
+Die Telefon-App von **Carbon OS**: Anrufe als Pop-up von oben oder im Vollbild, Kontakte, Anrufliste und Ziffern. Für GrapheneOS und jedes Android ab Version 12. Ohne Google-Dienste. Ins Internet geht die App nur, wenn man in den Einstellungen nach Updates sucht.
 
 ## APK bekommen
 
@@ -26,7 +26,7 @@ Zurück zur alten Telefon-App geht es jederzeit unter **Einstellungen → Apps �
 
 ## Updates: Signierschlüssel
 
-Die App wird mit dem Schlüssel aus den Secrets `SIGNING_KEYSTORE` und `SIGNING_PASSWORD` signiert. So lassen sich Updates einfach über die alte Version installieren.
+Die App wird mit dem Schlüssel aus den Secrets `SIGNING_KEYSTORE` und `SIGNING_PASSWORD` signiert. So lassen sich Updates einfach über die alte Version installieren: in der App unter Einstellungen → Nach Updates suchen.
 
 ## Gespräche aufnehmen
 

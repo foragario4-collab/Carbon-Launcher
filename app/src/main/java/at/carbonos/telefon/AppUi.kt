@@ -70,6 +70,8 @@ interface Host {
     /** null = alles eingerichtet */
     fun setup(): List<Step>
     fun voicemail()
+    val version: String
+    fun update(status: (String) -> Unit)
 }
 
 class Step(val title: String, val sub: String, val done: Boolean, val optional: Boolean = false, val go: () -> Unit)
@@ -724,7 +726,19 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             Item("Erinnern nach", value = span(m)) { remindSheet() },
             Item("Gesperrte Nummern", value = h.blocked().size.toString()) { push { blockedList() } },
             Item("Einrichtung", value = if (open == 0) "Fertig" else "$open offen") { push { setup() } }
-        ), chevron = true), MATCH)
+        ), chevron = true), MATCH, b = 20)
+        val state = text(context, "", 15f, c.act, 500)
+        val up = FrameLayout(context)
+        up.background = tapShape(c.gl, c.st, 26f)
+        up.put(row(context) {
+            add(col(context) {
+                add(text(context, "Nach Updates suchen", 17f), MATCH)
+                add(text(context, "Version ${h.version}", 13f, c.mut), MATCH, t = 2)
+            }, 0, WRAP, 1f)
+            add(state, l = 10)
+        }, MATCH, 64, l = 16, r = 16)
+        up.tap("Nach Updates suchen", false) { h.update { state.text = it } }
+        add(up, MATCH, 64)
     }
 
     private fun span(m: Int) = if (m >= 60 && m % 60 == 0) "${m / 60} Std." else if (m > 60) "${m / 60} Std. ${m % 60} Min." else "$m Min."

@@ -15,6 +15,8 @@ android {
         val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionCode = run
         versionName = "0.1.$run"
+        // Dort sucht die App nach Updates: immer das Repo, in dem sie gebaut wurde.
+        buildConfigField("String", "UPDATE_REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: "foragario4-collab/Carbon-Launcher"}\"")
     }
 
     // Eigener Schlüssel aus den GitHub-Secrets, wenn vorhanden (siehe README).
@@ -35,6 +37,10 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (own) "carbon" else "debug")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
