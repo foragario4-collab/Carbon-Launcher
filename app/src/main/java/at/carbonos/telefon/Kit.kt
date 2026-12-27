@@ -13,7 +13,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -179,7 +178,7 @@ fun field(ctx: Context, hint: String, value: String, type: Int, lines: Int = 1):
 /* ---------- Flächen ---------- */
 
 /** Runde Fläche mit feinem Rand. up/down: Zeile einer Gruppe, die nach oben/unten weitergeht. */
-/** cam: Kamera innerhalb der Fläche (Mitte x, Mitte y, Radius in Pixeln). Dann läuft fill von ihr aus in alle Richtungen weich nach low. */
+/** low: Farbe am unteren Rand, der Verlauf läuft von oben nach unten. cam: Kamera in der Fläche (Mitte x, Mitte y, Radius in Pixeln), bis unter sie bleibt es fill. */
 class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = false, val down: Boolean = false, val low: Int = 0, val cam: FloatArray? = null) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val q = RectF()
@@ -197,8 +196,8 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
             p.style = Paint.Style.FILL
             p.color = fill
             // Nach unten etwas heller: gibt der Fläche Tiefe.
-            if (low != 0 && cam != null) p.shader = fromCam(cam)
-            else if (low != 0) p.shader = LinearGradient(0f, q.top + q.height() * 0.35f, 0f, q.bottom, fill, low, Shader.TileMode.CLAMP)
+            val from = maxOf(q.height() * 0.35f, if (cam != null) min(cam[1] + cam[2] + px(3f), q.height() * 0.7f) else 0f)
+            if (low != 0) p.shader = LinearGradient(0f, q.top + from, 0f, q.bottom, fill, low, Shader.TileMode.CLAMP)
             canvas.drawRoundRect(q, rad, rad, p)
             p.shader = null
         }
@@ -209,21 +208,6 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
             canvas.drawRoundRect(q, rad, rad, p)
         }
         canvas.restore()
-    }
-    private fun fromCam(k: FloatArray): RadialGradient {
-        val x = q.left + k[0]
-        val y = q.top + k[1]
-        val far = Math.hypot(maxOf(x - q.left, q.right - x).toDouble(), (q.bottom - y).toDouble()).toFloat()
-        val solid = min(0.6f, (k[2] + px(12f)) / far)
-        // Weiche Kurve, damit man nirgends einen Ring sieht.
-        val at = FloatArray(14) { i -> if (i == 0) 0f else solid + (1 - solid) * (i - 1) / 12f }
-        val col = IntArray(14) { i ->
-            val t = if (i == 0) 0f else (i - 1) / 12f
-            val m = t * t * (3 - 2 * t)
-            fun mix(s: Int) = ((fill shr s and 255) + ((low shr s and 255) - (fill shr s and 255)) * m).toInt() shl s
-            0xFF000000.toInt() or mix(16) or mix(8) or mix(0)
-        }
-        return RadialGradient(x, y, far, col, at, Shader.TileMode.CLAMP)
     }
     override fun setAlpha(alpha: Int) {}
     override fun setColorFilter(colorFilter: ColorFilter?) {}
