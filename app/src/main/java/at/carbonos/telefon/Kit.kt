@@ -243,6 +243,7 @@ object I {
     const val exp = "M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5l-6 6M4.5 19.5l6-6"
     const val plus = "M12 5v14M5 12h14"
     const val minus = "M5 12h14"
+    const val cross = "M6 6l12 12M18 6L6 18"
     const val check = "M5 12.5l4.5 4.5L19 7.5"
     const val find = "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM16 16l4 4"
     const val slid = "M4 7.5h8.5M17.5 7.5H20M4 16.5h2.5M11.5 16.5H20M15 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"
@@ -385,7 +386,7 @@ data class Person(
     val initials: String
         get() {
             if (!known) return "?"
-            val w = name.split(' ', '-').filter { it.isNotEmpty() && it[0].isLetterOrDigit() }
+            val w = name.split(' ', '-').map { p -> p.dropWhile { !it.isLetterOrDigit() } }.filter { it.isNotEmpty() }
             if (w.isEmpty()) return "?"
             return (w.first().take(1) + if (w.size > 1) w.last().take(1) else "").uppercase()
         }

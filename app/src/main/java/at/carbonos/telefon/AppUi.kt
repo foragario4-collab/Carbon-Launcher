@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -78,11 +79,44 @@ interface Host {
 
 class Step(val title: String, val sub: String, val done: Boolean, val optional: Boolean = false, val go: () -> Unit)
 
+/** Namen vergleichbar machen: Kovač = kovac, Müller = muller = mueller, Đurić = duric = djuric. */
+object Find {
+    private val marks = Regex("\\p{M}+")
+    private val short = mapOf('ß' to "ss", 'đ' to "d", 'ð' to "d", 'ł' to "l", 'ø' to "o", 'æ' to "ae", 'œ' to "oe", 'ı' to "i", 'þ' to "th")
+    private val long = short + mapOf('ä' to "ae", 'ö' to "oe", 'ü' to "ue", 'đ' to "dj")
+
+    private fun fold(s: String, m: Map<Char, String>): String {
+        val b = StringBuilder()
+        for (ch in java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC).lowercase()) b.append(m[ch] ?: ch.toString())
+        return java.text.Normalizer.normalize(b, java.text.Normalizer.Form.NFD).replace(marks, "")
+    }
+    fun fold(s: String) = fold(s, short)
+
+    private fun words(s: String) = s.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+
+    /** 0 = passt nicht, 2 = Wortanfang, 1 = irgendwo im Namen. Reihenfolge der Wörter ist egal. */
+    fun score(name: String, q: String): Int = maxOf(score(fold(name, short), fold(q, short), 0), score(fold(name, long), fold(q, long), 0))
+
+    private fun score(name: String, q: String, none: Int): Int {
+        val t = words(q)
+        if (t.isEmpty()) return none
+        val w = words(name)
+        if (t.all { x -> w.any { it.startsWith(x) } }) return 2
+        return if (t.all { x -> name.contains(x) }) 1 else none
+    }
+
+    /** Buchstabe für die Überschrift: Klammern, Emojis und Akzente zählen nicht. */
+    fun letter(name: String): Char {
+        val c = fold(name).firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: return '#'
+        return if (c in 'A'..'Z') c else '#'
+    }
+}
+
 object T9 {
     private val map = HashMap<Char, Char>().apply {
-        listOf("abcäàâáæćčç", "defđéèêëď", "ghiíìîïğı", "jklłľ", "mnoöóòôñńőø", "pqrsßšśşř", "tuvüúùûťű", "wxyzžźżý").forEachIndexed { i, s -> s.forEach { put(it, '2' + i) } }
+        listOf("abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz").forEachIndexed { i, s -> s.forEach { put(it, '2' + i) } }
     }
-    fun digits(s: String) = s.lowercase().map { map[it] ?: if (it.isDigit()) it else ' ' }.joinToString("")
+    private fun digits(s: String) = Find.fold(s).map { map[it] ?: if (it in '0'..'9') it else ' ' }.joinToString("")
     fun hit(name: String, q: String) = digits(name).split(' ').any { it.startsWith(q) }
 }
 
@@ -192,6 +226,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
     fun insets(top: Int, bottom: Int) {
         ime = bottom > dp(120)
         nav?.visibility = if (ime) View.GONE else View.VISIBLE
+        if (stack.isEmpty() && tab == 1) refreshList?.invoke()
         if (top == top0 && bottom == bot0) return
         top0 = top
         bot0 = bottom
@@ -402,56 +437,86 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                 return t
             }
         }
-        val none = empty("Keine Kontakte", "Mit dem Plus oben legst du einen an.")
+        val none = FrameLayout(context)
+        var rail: View? = null
+        var clear: View? = null
         fun fill() {
-            val q = query.trim().lowercase()
-            val num = plain(q)
-            val hit = h.contacts.filter { p ->
-                q.isEmpty() || p.person.name.lowercase().contains(q) || (num.length > 1 && p.numbers.any { plain(it.number).contains(num) || ("0" + plain(it.number).drop(3)).contains(num) })
+            val q = query.trim()
+            if (q.isEmpty()) {
+                val out = ArrayList<Any>()
+                var k = ' '
+                for (p in sorted()) {
+                    val s = Find.letter(p.person.name)
+                    if (s != k) { k = s; out.add(s.toString()) }
+                    out.add(p)
+                }
+                rows = out
+            } else {
+                val num = if (q.any { it.isLetter() }) "" else plain(q)
+                rows = sorted().map { p ->
+                    val n = num.length > 1 && p.numbers.any { x -> val a = plain(x.number); a.contains(num) || (a.startsWith("+") && ("0" + a.drop(3)).contains(num)) }
+                    p to maxOf(Find.score(p.person.name, q), if (n) 1 else 0)
+                }.filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first }
             }
-            val out = ArrayList<Any>()
-            var k = ""
-            for (p in hit) {
-                val s = letter(p)
-                if (s != k) { k = s; out.add(s) }
-                out.add(p)
-            }
-            rows = out
+            lv.pad(20, if (q.isEmpty()) 0 else 8, if (q.isEmpty()) 28 else 20, 100 + under)
             ad.notifyDataSetChanged()
+            none.removeAllViews()
+            if (rows.isEmpty()) none.put(if (q.isEmpty()) empty("Keine Kontakte", "Mit dem Plus oben legst du einen an.") else empty("Nichts gefunden", "Kein Kontakt passt zu „$q“."))
             none.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            rail?.visibility = if (q.isEmpty() && !ime && rows.isNotEmpty()) View.VISIBLE else View.GONE
+            clear?.visibility = if (query.isEmpty()) View.GONE else View.VISIBLE
         }
         lv.adapter = ad
         list = lv
         refreshList = { fill() }
-        fill()
-        lv.setSelection(pos[1])
+        lv.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(l: AbsListView?, state: Int) { if (state == AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL) h.hideKeyboard(lv) }
+            override fun onScroll(l: AbsListView?, a: Int, b: Int, c: Int) {}
+        })
         lv.pad(20, 0, 28, 100 + under)
         f.put(col(context) {
             add(head("Kontakte"), MATCH, 48, l = 20, t = 8, r = 20, b = 16)
             add(row(context) {
                 background = Shape(c.gl, c.st, PILL)
-                pad(14, 0, 14, 0)
+                pad(14, 0, 0, 0)
                 add(Icon(context, I.find, 20f, c.mut), r = 8)
                 val e = field(context, "Name oder Nummer", query, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
                 e.imeOptions = EditorInfo.IME_ACTION_SEARCH
                 e.onText { query = it; fill(); lv.setSelection(0) }
+                e.setOnEditorActionListener { _, _, _ -> h.hideKeyboard(e); true }
                 add(e, 0, MATCH, 1f)
+                val x = iconBtn(context, I.cross, 44, 18f, "Suche leeren", 0, 0, c.mut) { e.setText("") }
+                clear = x
+                add(x, 44, 44)
             }, MATCH, 44, l = 20, r = 20, b = 4)
             add(FrameLayout(context).apply {
                 put(lv)
                 put(none)
-                put(Rail(context) { ch ->
-                    val i = rows.indexOfFirst { it is String && it.isNotEmpty() && it[0] >= ch }
+                val r = Rail(context) { ch ->
+                    val i = rows.indexOfFirst { it is String && it[0] >= ch }
                     if (i >= 0) lv.setSelection(i)
-                }, 26, MATCH, Gravity.RIGHT, 0, 12, 2, 100 + under)
+                }
+                rail = r
+                put(r, 26, MATCH, Gravity.RIGHT, 0, 12, 2, 100 + under)
             }, MATCH, 0, 1f)
         })
+        fill()
+        lv.setSelection(pos[1])
     }
 
-    private fun letter(p: Contact): String {
-        val ch = p.sort.trim().firstOrNull()?.uppercaseChar() ?: '#'
-        val b = java.text.Normalizer.normalize(ch.toString(), java.text.Normalizer.Form.NFD)[0]
-        return if (b in 'A'..'Z') b.toString() else if (b == 'Đ') "D" else "#"
+    private var sortedFrom: List<Contact>? = null
+    private var sortedList = emptyList<Contact>()
+
+    /** Nach dem angezeigten Namen, A bis Z, der Rest unter # am Ende. */
+    private fun sorted(): List<Contact> {
+        val all = h.contacts
+        if (sortedFrom !== all) {
+            sortedFrom = all
+            val col = java.text.Collator.getInstance(java.util.Locale.GERMANY)
+            sortedList = all.map { Triple(Find.letter(it.person.name).let { ch -> if (ch == '#') 'Z' + 1 else ch }, col.getCollationKey(Find.fold(it.person.name)), it) }
+                .sortedWith { x, y -> if (x.first != y.first) x.first.compareTo(y.first) else x.second.compareTo(y.second) }.map { it.third }
+        }
+        return sortedList
     }
 
     private fun digits(f: FrameLayout) {
@@ -485,7 +550,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             add(num, MATCH)
             add(hint, WRAP, 40, t = 2, b = 10)
             add(Pad(context, key, 28, if (Ui.small) 10 else 14, { k ->
-                if (k == '0') { dial += "+"; draw(); true }
+                if (k == '0' && dial.isEmpty()) { dial = "+"; draw(); true }
                 else if (k == '1' && dial.isEmpty()) { h.voicemail(); true } else false
             }) { k -> if (dial.length < 40) dial += k; draw() })
             add(row(context) {
@@ -618,9 +683,14 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                 add(pill(context, "Abbrechen", 15f, side = 16) { back() }, WRAP, 44)
                 add(View(context), 0, 1, 1f)
                 add(pill(context, "Fertig", 15f, fill = c.ac, stroke = 0, color = c.aci, w = 500, side = 20) {
-                    d.numbers = d.numbers.filter { plain(it.number).isNotEmpty() }.toMutableList()
                     if ((d.first + d.last + d.firm).isBlank()) message("Name fehlt", "Gib einen Vornamen, Nachnamen oder eine Firma ein.")
-                    else { editing = false; h.save(d); back() }
+                    else {
+                        // Eigene Liste: die Felder auf dem Bildschirm zeigen noch auf die alte.
+                        d.numbers = d.numbers.filter { plain(it.number).isNotEmpty() }.toMutableList()
+                        editing = false
+                        h.save(d)
+                        back()
+                    }
                 }, WRAP, 44)
             }, MATCH)
             add(text(context, if (d.contact == null) "Neuer Kontakt" else "Bearbeiten", 34f), MATCH, t = 20, b = 20)
@@ -918,7 +988,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
 
 /** Nummer lesbar gruppieren, ohne beim Wählen etwas zu verändern. */
 fun pretty(n: String): String {
-    if (n.isEmpty() || n.any { it == '*' || it == '#' }) return n
+    if (n.isEmpty() || n.any { it == '*' || it == '#' } || n.lastIndexOf('+') > 0) return n
     val head = when {
         n.startsWith("+") -> minOf(3, n.length)
         n.startsWith("00") -> minOf(4, n.length)

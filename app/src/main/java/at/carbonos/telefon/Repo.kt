@@ -32,8 +32,11 @@ fun Context.has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION
 object Repo {
     private val de = Locale.GERMANY
 
-    fun photo(ctx: Context, uri: String?): Bitmap? = if (uri.isNullOrEmpty()) null else try {
-        ctx.contentResolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it) }
+    /* Kontaktfotos merken, sonst lädt jede Rückkehr in die App alle neu. Neues Foto = neue Adresse. */
+    private val photos = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
+
+    fun photo(ctx: Context, uri: String?): Bitmap? = if (uri.isNullOrEmpty()) null else photos[uri] ?: try {
+        ctx.contentResolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it) }?.also { photos[uri] = it }
     } catch (e: Exception) { null }
 
     /** Nummer lesbar schreiben: +43 660 5550142 */
@@ -57,7 +60,7 @@ object Repo {
             arrayOf("_id", "lookup", "display_name", "photo_thumb_uri", "display_name_alt"), "in_visible_group=1 OR has_phone_number=1", null, null
         )?.use { q ->
             while (q.moveToNext()) {
-                val n = q.getString(2) ?: continue
+                val n = q.getString(2)?.trim()?.ifEmpty { null } ?: continue
                 m[q.getLong(0)] = B(q.getString(1) ?: "", n, q.getString(3), q.getString(4) ?: n)
             }
         }
@@ -68,11 +71,10 @@ object Repo {
                 if (b.nums.none { numKey(it.number) == numKey(n) }) b.nums.add(Num(n, label(ctx, q.getInt(2), q.getString(3)), q.getInt(2), q.getLong(4)))
             }
         }
-        val col = java.text.Collator.getInstance(de)
         return m.map { (id, b) ->
             val n = b.nums.firstOrNull()
             Contact(id, b.lookup, Person(b.name, n?.number ?: "", n?.label ?: "", photo(ctx, b.photo), true, id), b.nums, b.sort)
-        }.sortedWith { x, y -> col.compare(x.sort, y.sort) }
+        }
     }
 
     fun byNumber(l: List<Contact>): Map<String, Person> {
@@ -215,7 +217,7 @@ object Repo {
             ops.add(b.build())
         }
         val f = d.first.trim(); val l = d.last.trim()
-        put(StructuredName.CONTENT_ITEM_TYPE, (f + l).isNotEmpty(), mapOf("data2" to f, "data3" to l, "data1" to "$f $l".trim()))
+        put(StructuredName.CONTENT_ITEM_TYPE, (f + l).isNotEmpty(), mapOf("data2" to f, "data3" to l))
         put(Organization.CONTENT_ITEM_TYPE, d.firm.isNotBlank(), mapOf("data1" to d.firm.trim(), "data2" to Organization.TYPE_WORK))
         d.photo?.takeIf { d.photoNew }?.let { ph ->
             val o = ByteArrayOutputStream()
