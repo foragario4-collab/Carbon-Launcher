@@ -546,6 +546,8 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         sheet.clipChildren = false
     }
 
+    fun camera(at: FloatArray?) { waves.cam = at }
+
     /** Abstände für Statusleiste, Kamera, Navigation und Tastatur (in Pixeln). */
     fun insets(top: Int, bottom: Int) {
         if (top == top0 && bottom == bot0) return

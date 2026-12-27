@@ -491,6 +491,10 @@ class Avatar(ctx: Context, private val size: Float, private val font: Float, pri
 class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
     // hideCam: oben echtes Schwarz, in dem die Kamera verschwindet. Läuft nach unten unsichtbar in den Hintergrund aus.
     private var top: LinearGradient? = null
+    private var spot: LinearGradient? = null
+    /** Kamera in Pixeln: Mitte links, Mitte oben, Radius. Im hellen Modus ist es bis dorthin schwarz und läuft dann ins Helle aus. */
+    var cam: FloatArray? = null
+        set(v) { field = v; build(); invalidate() }
     private val fills = ArrayList<Pair<Path, LinearGradient>>()
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     var tint = Ui.c.waveTint
@@ -504,6 +508,13 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
         fills.clear()
         if (width == 0 || height == 0) return
         top = if (hideCam && Ui.c.dark) LinearGradient(0f, px(90f), 0f, px(260f), 0xFF000000.toInt(), Ui.c.bg, Shader.TileMode.CLAMP) else null
+        spot = cam?.takeIf { hideCam && !Ui.c.dark }?.let {
+            val solid = it[1] + it[2] + px(4f)
+            // Weiche Kurve statt geradem Verlauf, sonst sieht man oben und unten eine Kante.
+            val at = FloatArray(17) { i -> i / 16f }
+            val col = IntArray(17) { i -> val k = i / 16f; alpha(0, (255 * (1 - k * k * (3 - 2 * k))).toInt()) }
+            LinearGradient(0f, solid, 0f, solid + px(FADE), col, at, Shader.TileMode.CLAMP)
+        }
         val sx = width / 390f; val sy = height / 844f
         val a = if (Ui.c.dark) 0x2B else 0x42
         for (w in list) {
@@ -540,9 +551,19 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
             p.color = alpha(tint, if (Ui.c.dark) 0x42 else 0x66)
             canvas.drawPath(path, p)
         }
+        val s = spot
+        val k = cam
+        if (s != null && k != null) {
+            p.style = Paint.Style.FILL
+            p.color = Color.WHITE
+            p.shader = s
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), k[1] + k[2] + px(FADE + 4f)), 0f, 0f, p)
+            p.shader = null
+        }
     }
 
     private companion object {
+        const val FADE = 58f
         fun w(top: Float, vararg f: Float) = f to top
         val list = listOf(
             w(208f, -20f, 250f, 70f, 170f, 150f, 350f, 250f, 260f, 350f, 170f, 390f, 170f, 430f, 210f),
