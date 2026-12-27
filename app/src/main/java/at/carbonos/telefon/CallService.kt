@@ -193,18 +193,25 @@ class CallService : InCallService() {
         return edge.coerceIn(0, 44) + 16
     }
 
-    /** Ging das Vollbild trotz Aufforderung nicht auf? Nur dann hilft die laute Android-Mitteilung nach. */
+    /** Ist vom Anruf gerade gar nichts zu sehen, weder Pop-up noch Vollbild? Nur dann gibt es eine Android-Mitteilung. */
     private var stuck = false
+    /** War das Vollbild seit der letzten Aufforderung schon offen? */
+    private var opened = false
     private val check = Runnable {
-        if (!Hub.onScreen && Hub.ringing != null) { stuck = true; update() }
+        if (!Hub.onScreen && pop == null && Hub.calls.isNotEmpty()) { stuck = true; update() }
+    }
+
+    private fun checkSoon() {
+        Hub.main.removeCallbacks(check)
+        Hub.main.postDelayed(check, 1500)
     }
 
     fun full() {
         Hub.form = Form.FULL
         hidePop()
         stuck = false
-        Hub.main.removeCallbacks(check)
-        Hub.main.postDelayed(check, 1500)
+        opened = false
+        checkSoon()
         try { startActivity(CallActivity.intent(this)) } catch (e: Exception) { }
         Hub.changed()
     }
@@ -219,6 +226,8 @@ class CallService : InCallService() {
     /** Vollbild wurde verlassen (z. B. Startbildschirm): Mini-Leiste zeigen. */
     fun left() {
         if (Hub.form == Form.FULL && !locked()) pop(if (Hub.ringing != null && Hub.current == null) Form.POP else Form.MINI)
+        // Ohne Pop-up (gesperrt oder nicht erlaubt) bleibt sonst kein Weg zurück ins Gespräch.
+        if (pop == null) checkSoon()
     }
 
     fun update() {
@@ -276,8 +285,7 @@ class CallService : InCallService() {
             }
             view.show(v, mode)
             try { wm.addView(view, p) } catch (e: Exception) {
-                Hub.form = Form.FULL
-                startActivity(CallActivity.intent(this))
+                full()
                 return
             }
             pop = view
@@ -339,14 +347,16 @@ class CallService : InCallService() {
     private var shown = ""
 
     private fun notice(v: CallVm?) {
-        if (v == null || v.phase == Phase.END) {
+        if (Hub.onScreen) opened = true
+        if (Hub.onScreen || pop != null) stuck = false
+        if (v == null || v.phase == Phase.END || !stuck) {
             shown = ""
             nm.cancel(1)
             nm.cancel(2)
             return
         }
         val ring = v.phase == Phase.RING
-        val loud = ring && stuck && !Hub.onScreen && Hub.form == Form.FULL && locked()
+        val loud = ring && !opened && Hub.form == Form.FULL && locked()
         val k = "${v.p.name}|${v.phase}|${v.since}|$loud"
         if (k == shown) return
         shown = k
