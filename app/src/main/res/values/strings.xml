@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">Telefon</string>
     <string name="call_name">Anruf</string>
-    <string name="notch_name">Telefon: Mini-Leiste in der Notch</string>
-    <string name="notch_text">Damit darf die Telefon-App den laufenden Anruf rund um die Kamera zeigen und dort antippbar machen. Sie liest keine Bildschirminhalte und keine Eingaben.</string>
+    <string name="notch_name">Telefon: Ganz oben in der Notch</string>
+    <string name="notch_text">Damit darf die Telefon-App Anrufe rund um die Kamera zeigen und dabei die Statusleiste abdecken. Sie liest keine Bildschirminhalte und keine Eingaben.</string>
 </resources>

@@ -133,17 +133,22 @@ class PopView(ctx: Context, private val moving: Boolean, private val notch: Notc
             when {
                 notch == null -> host.pad(12, 6, 12, 32)
                 m == Pop.MINI && inside -> host.pad(12, maxOf(2, notch.mid - 19), 12, 24)
-                inside -> host.pad(8, 6, 8, 32)
+                inside -> host.pad(8, if (notch.touch) 4 else 6, 8, 32)
                 else -> host.pad(12, notch.top + 6, 12, 32)
             }
+            beside = notch != null && notch.touch && ((m == Pop.RING && fits(v.p, 54, notch)) || (m == Pop.CALL && fits(v.p, 48, notch)))
             val body = when (m) {
                 Pop.RING -> ring(v)
                 Pop.QUICK -> quick(v)
                 Pop.CALL -> call(v)
                 Pop.MINI -> if (notch != null && notch.touch) island(v, notch) else mini(v)
             }
-            // Inhalt beginnt unter der Kamera, die schwarze Fläche reicht bis ganz nach oben.
-            if (notch != null && m != Pop.MINI) body.setPadding(body.paddingLeft, dp(notch.top + 2), body.paddingRight, body.paddingBottom)
+            // Die schwarze Fläche reicht bis ganz nach oben. Liegt sie über der Statusleiste, rückt auch der Inhalt hoch:
+            // kurze Namen neben die Kamera, lange direkt darunter. Sonst beginnt er unter der Statusleiste.
+            if (notch != null && m != Pop.MINI) {
+                val y = if (beside) 12 else if (notch.touch) notch.mid + 18 else notch.top + 2
+                body.setPadding(body.paddingLeft, dp(y), body.paddingRight, body.paddingBottom)
+            }
             body.background = Shape(Ui.c.pop, if (notch != null) 0 else Ui.c.popSt, if (notch != null) 40f else 36f)
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
@@ -197,6 +202,17 @@ class PopView(ctx: Context, private val moving: Boolean, private val notch: Notc
 
     override fun onTouchEvent(e: MotionEvent) = false
 
+    /** Steht die Person gerade links neben der Kamera? */
+    private var beside = false
+
+    private fun fits(p: Person, avatar: Int, n: Notch): Boolean {
+        val m = Paint(Paint.ANTI_ALIAS_FLAG)
+        m.typeface = Ui.med
+        m.textSize = px(17f)
+        val room = min(Ui.w, 460f) / 2 - n.cam / 2f - 8 - 14 - avatar - 12 - 8
+        return m.measureText(p.name) <= px(room)
+    }
+
     private fun btn(s: String, d: String, f: () -> Unit) =
         pill(context, s, 14f, d, 18f, Ui.c.inPop, Ui.c.inPopSt, side = 4, gap = 6, f = f)
 
@@ -208,8 +224,8 @@ class PopView(ctx: Context, private val moving: Boolean, private val notch: Notc
                 add(col(context) {
                     val long = !v.p.known && v.p.name.length > 13
                     add(text(context, v.p.name, if (long) 15f else 17f, w = 500), MATCH)
-                    val sub = if (!v.p.known) listOf("Unbekannt", v.p.label) else listOf("Eingehender Anruf")
-                    add(text(context, sub.filter { it.isNotEmpty() }.joinToString(" · "), 13f, Ui.c.mut), MATCH, t = 2)
+                    val sub = if (!v.p.known) listOf("Unbekannt", v.p.label) else listOf(if (beside) "ruft dich an" else "Eingehender Anruf")
+                    add(text(context, if (beside && !v.p.known) "Unbekannt" else sub.filter { it.isNotEmpty() }.joinToString(" · "), 13f, Ui.c.mut), MATCH, t = 2)
                 }, 0, WRAP, 1f)
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)

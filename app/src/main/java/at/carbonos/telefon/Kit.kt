@@ -74,6 +74,7 @@ object Ui {
     var d = 1f
     /** Höhe des Bildschirms in dp: auf kleinen Anzeigen rückt alles etwas zusammen. */
     var h = 900f
+    var w = 412f
     val small get() = h < 770f
     var c = Colors(true)
     var light: Typeface = Typeface.DEFAULT

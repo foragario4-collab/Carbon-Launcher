@@ -152,7 +152,7 @@ class MainActivity : Activity(), Host {
         })
         if (Build.VERSION.SDK_INT >= 33) add(Step("Mitteilungen", "Für den Sperrbildschirm und Erinnerungen.", has("android.permission.POST_NOTIFICATIONS")) { ask("android.permission.POST_NOTIFICATIONS") })
         add(Step("Geräte in der Nähe", "Freiwillig. Zeigt Kopfhörer und Auto beim Umschalten mit Namen.", has("android.permission.BLUETOOTH_CONNECT"), true) { ask("android.permission.BLUETOOTH_CONNECT") })
-        add(Step("Mini-Leiste in der Notch", "Freiwillig. Nur eine Bedienungshilfe darf dort antippbar sein. Sie liest nichts mit. Ohne sie sitzt die Mini-Leiste direkt darunter.", NotchService.on != null, true) {
+        add(Step("Ganz oben in der Notch", "Freiwillig. Damit deckt der Anruf die Statusleiste ab und ist rund um die Kamera antippbar. Das darf nur eine Bedienungshilfe. Sie liest nichts mit.", NotchService.on != null, true) {
             Dial.open(this@MainActivity, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
     }

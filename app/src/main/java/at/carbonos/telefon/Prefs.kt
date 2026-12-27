@@ -10,6 +10,7 @@ fun Ui.setup(ctx: Context) {
     val r = ctx.resources
     d = r.displayMetrics.density
     h = r.displayMetrics.heightPixels / d
+    w = r.displayMetrics.widthPixels / d
     val dark = (r.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     if (c.dark != dark) c = Colors(dark)
     if (light === Typeface.DEFAULT) {
