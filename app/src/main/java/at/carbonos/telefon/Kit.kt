@@ -58,8 +58,10 @@ class Colors(val dark: Boolean, island: Boolean = false) {
     /** In der Notch reines Schwarz, damit die Kamera unsichtbar darin verschwindet. */
     val pop = if (island) 0xFF000000.toInt() else p(0xFF191A1D, 0xFFF6F2EA)
     /** Unterer, hellerer Ton der Pop-up-Fläche. */
-    val popLow = if (island) 0xFF1C1F25.toInt() else p(0xFF26292F, 0xFFFFFFFF)
+    val popLow = if (island) 0xFF262A32.toInt() else p(0xFF26292F, 0xFFFFFFFF)
     val popSt = p(0x26FFFFFF, 0x1F2A2722)
+    /** Milchton des Glases. */
+    val milk = p(0x3DD4DEEA, 0xB3FFFFFF)
     val inPop = p(0x14FFFFFF, 0xCCFFFFFF)
     val inPopSt = p(0x1FFFFFFF, 0x1F2A2722)
     val tapc = p(0x33FFFFFF, 0x242A2722)
@@ -219,6 +221,10 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
 fun tapShape(fill: Int, stroke: Int, r: Float, up: Boolean = false, down: Boolean = false): Drawable =
     RippleDrawable(ColorStateList.valueOf(Ui.c.tapc), Shape(fill, stroke, r, up, down), Shape(Ui.c.white, 0, r, up, down))
 
+/** Dasselbe für runde Knöpfe, aber aus Glas. */
+fun tapGlass(fill: Int, stroke: Int, r: Float): Drawable =
+    RippleDrawable(ColorStateList.valueOf(Ui.c.tapc), Lens(fill, stroke, r), Shape(Ui.c.white, 0, r))
+
 val ease = PathInterpolator(0.32f, 0.72f, 0f, 1f)
 
 fun View.tap(desc: String? = null, shrink: Boolean = true, f: () -> Unit) {
@@ -232,6 +238,16 @@ fun View.tap(desc: String? = null, shrink: Boolean = true, f: () -> Unit) {
         }
         false
     }
+}
+
+/** Verschwindender Inhalt nimmt keine Tipps mehr an. */
+fun View.off() {
+    isEnabled = false
+    setOnTouchListener(null)
+    setOnClickListener(null)
+    isClickable = false
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    if (this is android.view.ViewGroup) for (i in 0 until childCount) getChildAt(i)?.off()
 }
 
 /* ---------- Symbole ---------- */
@@ -353,13 +369,13 @@ private fun arc(o: Path, x0: Float, y0: Float, r0: Float, large: Boolean, sweep:
 class Icon(ctx: Context, d: String, private val size: Float, color: Int, private val filled: Boolean = false, private val rot: Float = 0f) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private var path = Path()
-    private var width0 = 1.8f
+    private var width0 = 2f
     var d: String = ""
         set(v) {
             if (field == v) return
             field = v
             path = svgPath(v)
-            width0 = if (v == I.keys || v == I.more) 3.2f else 1.8f
+            width0 = if (v == I.keys || v == I.more) 3.2f else 2f
             invalidate()
         }
     var color: Int = color
@@ -504,6 +520,7 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
 
     private fun build() {
         fills.clear()
+        pic = null
         if (width == 0 || height == 0) return
         top = if (hideCam && Ui.c.dark) LinearGradient(0f, px(90f), 0f, px(260f), 0xFF000000.toInt(), Ui.c.bg, Shader.TileMode.CLAMP) else null
         val sx = width / 390f; val sy = height / 844f
@@ -519,6 +536,18 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
             path.close()
             val y = w.second * sy
             fills.add(path to LinearGradient(0f, y, 0f, y + (864 * sy - y) * 0.6f, alpha(tint, a), alpha(tint, 0), Shader.TileMode.CLAMP))
+        }
+    }
+
+    private var pic: Bitmap? = null
+    /** Halb so großes Abbild für die Glas-Knöpfe. */
+    fun picture(): Bitmap? {
+        if (width == 0 || height == 0) return null
+        return pic ?: Bitmap.createBitmap((width + 1) / 2, (height + 1) / 2, Bitmap.Config.ARGB_8888).also {
+            val c = Canvas(it)
+            c.scale(0.5f, 0.5f)
+            onDraw(c)
+            pic = it
         }
     }
 
@@ -580,7 +609,7 @@ class Bars(ctx: Context, private val moving: Boolean) : View(ctx) {
 /** Runder Knopf mit Symbol. */
 fun iconBtn(ctx: Context, d: String, size: Int, icon: Float, desc: String, fill: Int = Ui.c.gl, stroke: Int = Ui.c.st, color: Int = Ui.c.ink, filled: Boolean = false, rot: Float = 0f, f: () -> Unit): FrameLayout {
     val v = FrameLayout(ctx)
-    v.background = tapShape(fill, stroke, PILL)
+    v.background = tapGlass(fill, stroke, PILL)
     v.minimumWidth = dp(size)
     v.minimumHeight = dp(size)
     v.put(Icon(ctx, d, icon, color, filled, rot), WRAP, WRAP, Gravity.CENTER)
@@ -594,7 +623,7 @@ fun callBtn(ctx: Context, accept: Boolean, size: Int, icon: Float, desc: String,
 /** Pille mit optionalem Symbol. */
 fun pill(ctx: Context, s: String, size: Float, d: String? = null, icon: Float = 19f, fill: Int = Ui.c.gl, stroke: Int = Ui.c.st, color: Int = Ui.c.ink, w: Int = 400, filled: Boolean = false, rot: Float = 0f, side: Int = 18, gap: Int = 8, f: () -> Unit): LinearLayout {
     val v = row(ctx, Gravity.CENTER)
-    v.background = tapShape(fill, stroke, PILL)
+    v.background = if (fill == 0) tapShape(fill, stroke, PILL) else tapGlass(fill, stroke, PILL)
     v.pad(side, 0, side, 0)
     if (d != null) v.add(Icon(ctx, d, icon, color, filled, rot), r = gap)
     v.add(text(ctx, s, size, color, w))
@@ -606,7 +635,7 @@ fun pill(ctx: Context, s: String, size: Float, d: String? = null, icon: Float = 
 class Toggle(ctx: Context, size: Int, icon: Float, label: Float, private val inPop: Boolean, f: () -> Unit) : LinearLayout(ctx) {
     private val btn = FrameLayout(ctx)
     private val ic = Icon(ctx, I.more, icon, Ui.c.ink)
-    private val tx = text(ctx, "", label, center = true)
+    private val tx = text(ctx, "", label, w = if (label >= 14f || inPop) 500 else 400, center = true)
     private var last: Boolean? = null
 
     init {
@@ -629,8 +658,8 @@ class Toggle(ctx: Context, size: Int, icon: Float, label: Float, private val inP
         if (last != on) {
             last = on
             val c = Ui.c
-            btn.background = if (on) tapShape(c.ink, 0, PILL)
-            else tapShape(if (inPop) c.inPop else c.gl, if (inPop) c.inPopSt else c.st, PILL)
+            btn.background = if (on) tapGlass(c.ink, 0, PILL)
+            else tapGlass(if (inPop) c.inPop else c.gl, if (inPop) c.inPopSt else c.st, PILL)
             ic.color = if (on) (if (c.dark) c.bg else c.white) else c.ink
         }
         return this

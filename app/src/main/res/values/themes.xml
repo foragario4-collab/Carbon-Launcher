@@ -10,4 +10,26 @@
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:windowSplashScreenBackground">@color/bg</item>
     </style>
+    <!-- Vollbild beim Anruf: wächst oben aus der Kamera heraus und zieht sich dorthin zurück. -->
+    <style name="Call" parent="App">
+        <item name="android:windowAnimationStyle">@style/CallMove</item>
+    </style>
+    <style name="CallMove" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/call_in</item>
+        <item name="android:activityOpenExitAnimation">@anim/call_stay</item>
+        <item name="android:activityCloseEnterAnimation">@anim/call_stay</item>
+        <item name="android:activityCloseExitAnimation">@anim/call_out</item>
+        <item name="android:taskOpenEnterAnimation">@anim/call_in</item>
+        <item name="android:taskOpenExitAnimation">@anim/call_stay</item>
+        <item name="android:taskCloseEnterAnimation">@anim/call_stay</item>
+        <item name="android:taskCloseExitAnimation">@anim/call_out</item>
+        <item name="android:taskToFrontEnterAnimation">@anim/call_in</item>
+        <item name="android:taskToFrontExitAnimation">@anim/call_stay</item>
+        <item name="android:taskToBackEnterAnimation">@anim/call_stay</item>
+        <item name="android:taskToBackExitAnimation">@anim/call_out</item>
+        <item name="android:wallpaperOpenEnterAnimation">@anim/call_stay</item>
+        <item name="android:wallpaperOpenExitAnimation">@anim/call_out</item>
+        <item name="android:wallpaperCloseEnterAnimation">@anim/call_in</item>
+        <item name="android:wallpaperCloseExitAnimation">@anim/call_stay</item>
+    </style>
 </resources>

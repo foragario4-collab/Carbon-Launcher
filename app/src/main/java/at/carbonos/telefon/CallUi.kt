@@ -1,6 +1,14 @@
 package at.carbonos.telefon
 
 import android.content.Context
+import android.view.animation.PathInterpolator
+import android.graphics.RenderEffect
+import android.graphics.Matrix
+import android.graphics.BitmapShader
+import android.graphics.Bitmap
+import android.animation.ValueAnimator
+import android.animation.AnimatorListenerAdapter
+import android.animation.Animator
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -69,44 +77,31 @@ fun statusOf(v: CallVm): String {
 }
 
 /**
- * Gibt seinem ersten Kind Tiefe: weicher Schatten, Lichtkante wie bei Glas und innen eine leichte Wölbung.
- * glow: Farbe für die indirekte Beleuchtung, rundherum überall gleich hell (0 = keine).
- * cam: Dort sitzt die Kamera (Mitte x, Mitte y, Radius). Die Stelle bleibt trotz Lichteffekten echt schwarz.
- * black: Fläche bleibt echtes Schwarz, ohne Aufhellung innen. Auf OLED sind die Pixel dort aus.
- * power: wie kräftig sie ist. moving: atmet langsam, solange es klingelt.
+ * Zeichnet, was um und auf einer schwebenden Fläche liegt: weicher Schatten oder indirektes Licht außen,
+ * Lichtkante wie bei Glas und innen eine leichte Wölbung. Die Fläche q darf sich bei jedem Bild ändern.
  */
-class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f, private val glow: Int = 0, private val moving: Boolean = false, private val power: Float = 1f, private val black: Boolean = false, private val cam: FloatArray? = null) : FrameLayout(ctx) {
+class Skin(private val moving: Boolean) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val path = Path()
-    private val q = RectF()
     private val e = RectF()
-    private val fill = Ui.c.pop
-    private val dark = Ui.c.shadow
     private val night = Ui.c.dark
+    private val dark = Ui.c.shadow
+    private val fill = Ui.c.pop
     private val t0 = System.nanoTime()
-    private var edge: LinearGradient? = null
-    private var bulge: LinearGradient? = null
-    private var rad = 0f
+    val q = RectF()
+    var rad = 0f
+    /** Weicher Schatten nach unten, 0 = keiner. */
+    var blur = 20f
+    /** Farbe der indirekten Beleuchtung, rundherum überall gleich hell (0 = keine), und wie kräftig sie ist. */
+    var glow = 0
+    var power = 1f
+    /** Atmet langsam, solange es klingelt. */
+    var breathe = false
+    /** 1 = echtes Schwarz ohne Aufhellung innen, auf OLED sind die Pixel dort aus. */
+    var black = 0f
+    /** Kamera (Mitte x, Mitte y, Radius). Die Stelle bleibt trotz Lichteffekten echt schwarz. */
+    var cam: FloatArray? = null
 
-    init {
-        setWillNotDraw(false)
-        clipToPadding = false
-        clipChildren = false
-    }
-
-    private fun prepare(c: View) {
-        val l = c.left.toFloat(); val t = c.top.toFloat(); val rr = c.right.toFloat(); val b = c.bottom.toFloat()
-        if (edge != null && q.left == l && q.top == t && q.right == rr && q.bottom == b) return
-        q.set(l, t, rr, b)
-        rad = min(px(r), min(q.width(), q.height()) / 2)
-        path.reset()
-        path.addRoundRect(q, rad, rad, Path.Direction.CW)
-        val w = 0xFFFFFF
-        edge = LinearGradient(q.left, q.top, q.left + q.width() * 0.75f, q.bottom,
-            intArrayOf(alpha(w, if (night) 0x8C else 0xFF), alpha(w, if (night) 0x2B else 0xB0), alpha(w, if (night) 0x24 else 0x90), alpha(w, if (night) 0xB8 else 0xFF)),
-            floatArrayOf(0f, 0.35f, 0.6f, 1f), Shader.TileMode.CLAMP)
-        bulge = LinearGradient(0f, q.top, 0f, q.bottom, alpha(w, 0x02), alpha(w, 0x0B), Shader.TileMode.CLAMP)
-    }
+    val alive get() = moving && breathe && glow != 0
 
     private fun ring(canvas: Canvas, inset: Float, width: Float) {
         e.set(q.left + inset, q.top + inset, q.right - inset, q.bottom - inset)
@@ -116,81 +111,103 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
         canvas.drawRoundRect(e, k, k, p)
     }
 
-    private fun secs() = if (moving) (System.nanoTime() - t0) / 1e9 else 0.0
-
-    /** Helligkeit von 0 bis 1. Beim Klingeln atmet sie ruhig, sonst bleibt sie gleich. */
+    private fun secs() = if (moving && breathe) (System.nanoTime() - t0) / 1e9 else 0.0
     private fun light() = power * (0.86 + 0.14 * kotlin.math.sin(secs() * 2.4)).toFloat()
 
-    override fun onDraw(canvas: Canvas) {
-        val c = getChildAt(0) ?: return
-        prepare(c)
-        canvas.save()
-        follow(canvas, c)
-        // Ohne Ausschneiden: die Fläche deckt die Mitte ab, so bleiben die Rundungen glatt.
+    /** Außen, vor der Fläche zeichnen. */
+    fun under(canvas: Canvas) {
         if (blur > 0f && !(night && glow != 0)) {
             p.style = Paint.Style.FILL
             p.color = fill
             p.setShadowLayer(px(blur), 0f, px(blur * 0.4f), dark)
-            canvas.drawPath(path, p)
+            canvas.drawRoundRect(q, rad, rad, p)
             p.clearShadowLayer()
         }
         if (glow != 0) {
-            // Indirektes Licht: viele hauchdünne Ringe, die nach außen weich auslaufen. Auf jeder Seite gleich.
+            // Viele hauchdünne Ringe, die nach außen weich auslaufen.
             val a = light() * 27
             for (i in 1..HALO) {
                 p.color = alpha(glow, (a * (1 - i / (HALO + 1f))).toInt())
                 ring(canvas, 0f, px(i * 2.2f))
             }
         }
-        canvas.restore()
     }
 
-    /** Licht und Kanten wachsen beim Aufklappen genau mit der Fläche mit, statt erst danach zu erscheinen. */
-    private fun follow(canvas: Canvas, c: View) {
-        if (c.scaleX == 1f && c.scaleY == 1f) return
-        canvas.scale(c.scaleX, c.scaleY, c.left + c.pivotX, c.top + c.pivotY)
-    }
-
-    override fun dispatchDraw(canvas: Canvas) {
-        super.dispatchDraw(canvas)
-        val c = getChildAt(0) ?: return
-        if (edge == null) return
-        canvas.save()
-        follow(canvas, c)
-        p.color = 0xFFFFFFFF.toInt()
-        if (night && !black) {
-            // Ringe liegen komplett innen, bis knapp an den Rand.
-            p.shader = bulge
+    /** Kanten und Licht, nach dem Inhalt zeichnen. */
+    fun over(canvas: Canvas) {
+        val w = 0xFFFFFF
+        val open = 1 - black
+        if (night && open > 0.01f) {
+            p.color = 0xFFFFFFFF.toInt()
+            p.shader = LinearGradient(0f, q.top, 0f, q.bottom, alpha(w, 0x02), alpha(w, (0x0D * open).toInt()), Shader.TileMode.CLAMP)
             for (i in 1..5) ring(canvas, px(i * 1.25f + 0.5f), px(i * 2.5f))
+            p.shader = null
         }
         // Das Licht vom Rand darf die Kamera nicht berühren, sonst sieht man ihren Kreis.
-        if (cam != null && !black) {
-            val x = q.left + cam[0]
-            val y = q.top + cam[1]
-            val far = cam[2] + px(7f)
+        val c = cam
+        if (c != null && open > 0.01f) {
+            val far = c[2] + px(7f)
             p.style = Paint.Style.FILL
             p.color = 0xFFFFFFFF.toInt()
-            p.shader = RadialGradient(x, y, far, intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt(), 0), floatArrayOf(0f, (cam[2] + px(1.5f)) / far, 1f), Shader.TileMode.CLAMP)
-            canvas.drawCircle(x, y, far, p)
+            p.shader = RadialGradient(c[0], c[1], far, intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt(), 0), floatArrayOf(0f, (c[2] + px(1.5f)) / far, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(c[0], c[1], far, p)
             p.shader = null
         }
         if (glow == 0) {
-            p.shader = edge
+            p.color = 0xFFFFFFFF.toInt()
+            p.shader = LinearGradient(q.left, q.top, q.left + q.width() * 0.75f, q.bottom,
+                intArrayOf(alpha(w, if (night) 0x8C else 0xFF), alpha(w, if (night) 0x2B else 0xB0), alpha(w, if (night) 0x24 else 0x90), alpha(w, if (night) 0xB8 else 0xFF)),
+                floatArrayOf(0f, 0.35f, 0.6f, 1f), Shader.TileMode.CLAMP)
             ring(canvas, px(0.75f), px(1.5f))
-        } else {
             p.shader = null
+        } else {
             // Das Licht streift auch die Innenkante, dazu eine feine, überall gleiche Linie.
-            if (!black) for (i in 1..5) { p.color = alpha(glow, (light() * 11).toInt()); ring(canvas, px(i * 0.9f), px(i * 1.8f)) }
+            if (open > 0.01f) for (i in 1..5) { p.color = alpha(glow, (light() * 11 * open).toInt()); ring(canvas, px(i * 0.9f), px(i * 1.8f)) }
             p.color = alpha(glow, (light() * 200).toInt())
             ring(canvas, px(0.6f), px(1.2f))
         }
-        p.shader = null
-        canvas.restore()
-        if (moving && glow != 0) postInvalidateOnAnimation()
     }
 
     private companion object { const val HALO = 12 }
 }
+
+/** Legt eine Skin um sein erstes Kind. */
+class PopHost(ctx: Context, private val r: Float, glow: Int, moving: Boolean) : FrameLayout(ctx), Pane {
+    override val back: Bitmap? get() = null
+    private val skin = Skin(moving).also { it.glow = glow; it.breathe = moving }
+
+    init {
+        setWillNotDraw(false)
+        clipToPadding = false
+        clipChildren = false
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val c = getChildAt(0) ?: return
+        skin.q.set(c.left.toFloat(), c.top.toFloat(), c.right.toFloat(), c.bottom.toFloat())
+        skin.rad = min(px(r), min(skin.q.width(), skin.q.height()) / 2)
+        skin.under(canvas)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (childCount == 0) return
+        skin.over(canvas)
+        if (skin.alive) postInvalidateOnAnimation()
+    }
+}
+
+/** Bewegung wie eine Feder: schnell los, minimal darüber hinaus, ruhig ankommen. t in Sekunden. */
+fun spring(t: Float, response: Float, damping: Float): Float {
+    if (t <= 0f) return 0f
+    val w = 2 * Math.PI / response
+    val d = w * Math.sqrt(1.0 - damping * damping)
+    val e = Math.exp(-damping * w * t)
+    return (1 - e * (Math.cos(d * t) + damping * w / d * Math.sin(d * t))).toFloat()
+}
+
+fun soft(t: Float): Float = t.coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+private fun mix(a: Float, b: Float, k: Float) = a + (b - a) * k
 
 /* ===================== Pop-up von oben ===================== */
 
@@ -241,8 +258,15 @@ object Naming {
     }
 }
 
-/** Inhalt des Pop-ups. Baut sich nur neu auf, wenn die Form wechselt. */
-class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = null, private val act: Act) : FrameLayout(ctx) {
+/**
+ * Das Pop-up ist eine einzige Fläche, die zwischen ihren Formen fließt: aus der Kamera heraus, vom Klingeln ins Gespräch,
+ * klein um die Kamera und zurück. Der alte Inhalt löst sich dabei weich auf, der neue erscheint.
+ *
+ * Gerechnet wird in einem gedachten Raum, der so breit wie das große Fenster ist (Mitte = Bildschirmmitte).
+ * Während der Bewegung ist das Fenster groß genug für beide Formen, danach schrumpft es auf das Nötige,
+ * damit man daneben alles antippen kann. frame meldet dem Dienst jede Änderung von winW, winH und winX.
+ */
+class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = null, private val act: Act) : FrameLayout(ctx), Pane {
     private var key: Any? = null
     private val live = ArrayList<(CallVm) -> Unit>()
     private var vm: CallVm? = null
@@ -250,10 +274,46 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private var y0 = 0f
     private var mode = Pop.RING
 
+    var frame: () -> Unit = {}
+    var winW = 0
+        private set
+    var winH = 0
+        private set
+    var winX = 0
+        private set
+
+    private var skin: Skin? = null
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clip = Path()
+    private val from = RectF()
+    private val to = RectF()
+    private var radFrom = 0f
+    private var radTo = 0f
+    private var body: View? = null
+    private var gone: View? = null
+    private val goneAt = RectF()
+    private var face: Bitmap? = null
+    private var faceOld: Bitmap? = null
+    private var mixed = 1f
+    private var run: ValueAnimator? = null
+    private var waiting = false
+    private var leaving = false
+
+    override val back: Bitmap? get() = face
+    override val backX: Float get() = to.left - left0()
+    override val backY: Float get() = to.top
+
     init {
         clipChildren = false
         clipToPadding = false
+        setWillNotDraw(false)
     }
+
+    /** Breite des großen Fensters, gleichzeitig Breite des gedachten Raums. */
+    private val full get() = min(px(Ui.w), px(460f)).toInt()
+    private fun left0() = full / 2 + winX - winW / 2
+    /** Mitte der Kamera im gedachten Raum. */
+    private fun camX(n: Notch) = full / 2 + px(n.cx.toFloat()) - px(Ui.w) / 2
 
     fun show(v: CallVm, m: Pop) = Ui.island(notch != null) { build(v, m) }
 
@@ -268,23 +328,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             key = k
             mode = m
             live.clear()
-            removeAllViews()
-            // Kamera innerhalb der Fläche. Bei sehr breiter Notch oder ohne Kamera gibt es keinen Punkt, um den es schwarz sein muss.
-            val cam = notch?.takeIf { m != Pop.MINI && it.cam <= 70 }?.let {
-                floatArrayOf(px(it.cx - Notch.GAP - maxOf(0f, (Ui.w - 460f) / 2)), px((it.mid - Notch.GAP).toFloat()), px(it.cam / 2f))
-            }
-            val host = PopHost(context, notch?.r ?: 36f, if (m != Pop.MINI) 20f else if (notch != null && notch.touch) 0f else 9f,
-                if (notch != null || m == Pop.RING || m == Pop.QUICK) v.p.color else 0,
-                moving && (m == Pop.RING || m == Pop.QUICK), if (m == Pop.RING || m == Pop.QUICK) 1f else 0.62f, notch != null && m == Pop.MINI, cam)
-            val inside = notch != null && (m != Pop.MINI || notch.touch)
-            when {
-                notch == null -> host.pad(12, 6, 12, 32)
-                m == Pop.MINI && inside -> host.pad(12, maxOf(2, notch.mid - notch.bar / 2), 12, 24)
-                inside -> host.pad(Notch.GAP, Notch.GAP, Notch.GAP, 32)
-                else -> host.pad(12, notch.top + 6, 12, 32)
-            }
             if (m == Pop.RING || m == Pop.CALL) plan(v.p, m, notch) else beside = false
-            val body = when (m) {
+            val b = when (m) {
                 Pop.RING -> ring(v)
                 Pop.QUICK -> quick(v)
                 Pop.CALL -> call(v)
@@ -295,45 +340,333 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             if (notch != null && m != Pop.MINI) {
                 val side = notch.pad
                 val y = if (beside) side - 2 else (if (notch.touch) notch.mid + notch.cam.coerceAtMost(60) / 2 + 6 else notch.top + 8) - Notch.GAP
-                body.pad(side, maxOf(y, side - 2), side, side)
+                b.pad(side, maxOf(y, side - 2), side, side)
             }
-            body.background = Shape(if (notch != null) BLACK else Ui.c.pop, 0, notch?.r ?: 36f, low = if (m == Pop.MINI) 0 else Ui.c.popLow, cam = cam)
-            body.isClickable = true
-            host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
-            put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
-            if (same) Unit
-            else if (notch != null) {
-                // Wächst aus der Kamera heraus.
-                body.pivotX = dp(if (m == Pop.MINI) 80 else 190).toFloat()
-                body.pivotY = 0f
-                body.scaleX = if (m == Pop.MINI) 0.7f else 0.4f
-                body.scaleY = if (m == Pop.MINI) 0.8f else 0.25f
-                // Sofort deckend schwarz, sonst schimmert die Kamera beim Aufklappen kurz durch.
-                body.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(ease)
-                    .setUpdateListener { host.invalidate() }.withEndAction { host.invalidate() }.start()
-            } else if (first) {
-                host.translationY = -px(220f)
-                host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
-            } else {
-                body.alpha = 0f
-                body.animate().alpha(1f).setDuration(180).start()
-            }
+            b.isClickable = true
+            live.forEach { it(v) }
+            place(b, v, same, first)
         }
         live.forEach { it(v) }
     }
 
+    private fun place(b: View, v: CallVm, same: Boolean, first: Boolean) {
+        val notch = notch
+        val big = mode != Pop.MINI
+        val s = skin ?: Skin(moving).also { skin = it }
+        val old = body
+        // Dort anfangen, wo die Fläche gerade ist, auch mitten in einer Bewegung.
+        if (first) start(from, notch) else from.set(s.q)
+        radFrom = if (first) from.height() / 2 else s.rad
+        measureTo(b, notch, big)
+        radTo = min(px(notch?.r ?: 36f), min(to.width(), to.height()) / 2)
+        s.blur = if (big) 20f else 9f
+        s.glow = if (notch != null || mode == Pop.RING || mode == Pop.QUICK) v.p.color else 0
+        s.breathe = mode == Pop.RING || mode == Pop.QUICK
+        // Kamera innerhalb der Fläche. Bei sehr breiter Notch oder ohne Kamera gibt es keinen Punkt, um den es schwarz sein muss.
+        s.cam = notch?.takeIf { it.cam <= 70 }?.let { floatArrayOf(camX(it), px(it.mid.toFloat()), px(it.cam / 2f)) }
+        run?.cancel()
+        gone?.let { removeView(it) }
+        gone = null
+        if (old != null) {
+            if (same || !moving) removeView(old)
+            else { gone = old; goneAt.set(old.left + left0().toFloat(), old.top.toFloat(), old.right + left0().toFloat(), old.bottom.toFloat()); old.off() }
+        }
+        faceOld = if (same) null else face
+        face = if (big) paint(v.p.color, notch) else null
+        body = b
+        addView(b, LayoutParams(WRAP, WRAP, 0))
+        val power = if (s.breathe) 1f else 0.62f
+        val black = if (notch != null && !big) 1f else 0f
+        if (same || !moving) { settle(power, black); return }
+        val p0 = if (first) power else s.power
+        val b0 = if (first) 1f else s.black
+        s.q.set(from)
+        s.rad = radFrom
+        mixed = 0f
+        window(maxOf(from.bottom, to.bottom))
+        val grow = to.width() * to.height() >= from.width() * from.height()
+        val a = ValueAnimator.ofFloat(0f, 0.72f)
+        a.duration = 720
+        a.interpolator = android.view.animation.LinearInterpolator()
+        a.addUpdateListener { step(it.animatedValue as Float, grow, p0, power, b0, black) }
+        a.addListener(object : AnimatorListenerAdapter() {
+            private var stopped = false
+            override fun onAnimationCancel(x: Animator) { stopped = true }
+            override fun onAnimationEnd(x: Animator) { if (!stopped) settle(power, black) }
+        })
+        run = a
+        step(0f, grow, p0, power, b0, black)
+        // Beim ersten Mal erst loslaufen, wenn das Fenster wirklich da ist, sonst fehlt der Anfang der Bewegung.
+        if (isAttachedToWindow) a.start() else waiting = true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (waiting) { waiting = false; postOnAnimation { run?.start() } }
+    }
+
+    /** Woraus das Pop-up wächst und wohin es verschwindet: die Kamera, ohne Kamera der obere Bildschirmrand. */
+    private fun start(o: RectF, n: Notch?) {
+        if (n == null) { o.set(full / 2 - px(70f), -px(64f), full / 2 + px(70f), -px(20f)); return }
+        val h = px(minOf(n.cam, 60) + 2f)
+        val w = px(n.cam.coerceIn(20, 200) + 2f)
+        val y = px(n.mid.toFloat())
+        o.set(camX(n) - w / 2, y - h / 2, camX(n) + w / 2, y + h / 2)
+    }
+
+    /** Größe und Lage der fertigen Form. */
+    private fun measureTo(b: View, n: Notch?, big: Boolean) {
+        val side = px(if (big && n != null) Notch.GAP.toFloat() else 12f)
+        val room = (full - 2 * side).toInt()
+        b.measure(MeasureSpec.makeMeasureSpec(room, if (big) MeasureSpec.EXACTLY else MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val w = b.measuredWidth.toFloat()
+        val h = b.measuredHeight.toFloat()
+        val y = px(when {
+            n == null -> 6f
+            big -> Notch.GAP.toFloat()
+            n.touch -> maxOf(2, n.mid - n.bar / 2).toFloat()
+            else -> n.top + 6f
+        })
+        val cx = if (!big && n != null && n.touch) camX(n) else full / 2f
+        val x = Math.round(cx - w / 2).toFloat()
+        to.set(x, Math.round(y).toFloat(), x + w, Math.round(y) + h)
+    }
+
+    /** Ein Bild der Bewegung. t in Sekunden. */
+    private fun step(t: Float, grow: Boolean, p0: Float, p1: Float, b0: Float, b1: Float) {
+        val s = skin ?: return
+        // Beim Öffnen eilt die Breite voraus, beim Schließen die Höhe. Das wirkt wie ein Tropfen statt wie ein Rechteck.
+        val kx = spring(t, if (grow) 0.38f else 0.46f, 0.82f)
+        val ky = spring(t, if (grow) 0.46f else 0.38f, 0.84f)
+        val cx = mix(from.centerX(), to.centerX(), kx)
+        val w = maxOf(px(8f), mix(from.width(), to.width(), kx))
+        val top = mix(from.top, to.top, ky)
+        val h = maxOf(px(8f), mix(from.height(), to.height(), ky))
+        s.q.set(cx - w / 2, top, cx + w / 2, top + h)
+        s.rad = min(mix(radFrom, radTo, soft(t / 0.3f)), min(w, h) / 2)
+        mixed = soft((t - 0.02f) / 0.26f)
+        s.power = mix(p0, p1, mixed)
+        s.black = mix(b0, b1, mixed)
+        gone?.let {
+            val k = soft((t - 0.02f) / 0.18f)
+            it.alpha = 1 - k
+            fade(it, if (grow) 1 + 0.05f * k else 1 - 0.16f * k, goneAt, k)
+        }
+        body?.let {
+            val k = if (leaving) 1f else soft((t - 0.05f) / 0.2f)
+            it.alpha = k
+            fade(it, if (grow) 0.9f + 0.1f * kx else 1.12f - 0.12f * ky, to, 1 - k)
+        }
+        invalidate()
+    }
+
+    /** Skaliert um die Mitte oben und zeichnet weich, solange sich der Inhalt auflöst. */
+    private fun fade(v: View, scale: Float, at: RectF, blur: Float) {
+        v.pivotX = at.width() / 2
+        v.pivotY = min(at.height() / 2, px(40f))
+        v.scaleX = scale
+        v.scaleY = scale
+        val r = px(9f) * blur
+        v.setRenderEffect(if (r > 1f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP) else null)
+    }
+
+    private fun settle(power: Float, black: Float) {
+        val s = skin ?: return
+        run = null
+        gone?.let { removeView(it) }
+        gone = null
+        faceOld = null
+        mixed = 1f
+        s.q.set(to)
+        s.rad = radTo
+        s.power = power
+        s.black = black
+        body?.let { it.alpha = 1f; it.scaleX = 1f; it.scaleY = 1f; it.setRenderEffect(null) }
+        window(to.bottom)
+        invalidate()
+    }
+
+    /** Passt das Fenster an. In Ruhe ist die kleine Leiste nur so breit wie nötig. */
+    private fun window(bottom: Float) {
+        val slim = mode == Pop.MINI && run == null && !leaving && gone == null && mixed == 1f
+        val w = if (slim) to.width().toInt() + 2 * dp(12) else full
+        val x = if (slim) Math.round(to.centerX() - full / 2f) else 0
+        val h = Math.ceil(bottom.toDouble()).toInt() + dp(if (slim && notch != null) 24 else 32)
+        if (w == winW && h == winH && x == winX) return
+        winW = w
+        winH = h
+        winX = x
+        requestLayout()
+        frame()
+    }
+
+    override fun onMeasure(w: Int, h: Int) {
+        val b = body
+        // Ändert sich der Inhalt (z. B. die Zeit wird länger), wächst die Fläche ohne Bewegung mit.
+        if (b != null && run == null && !waiting && !leaving) {
+            val a = to.width()
+            val c = to.height()
+            measureTo(b, notch, mode != Pop.MINI)
+            if (a != to.width() || c != to.height()) {
+                radTo = min(px(notch?.r ?: 36f), min(to.width(), to.height()) / 2)
+                skin?.let { it.q.set(to); it.rad = radTo }
+                post { if (run == null && !leaving) window(to.bottom) }
+            }
+        } else b?.measure(MeasureSpec.makeMeasureSpec(to.width().toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(to.height().toInt(), MeasureSpec.EXACTLY))
+        gone?.measure(MeasureSpec.makeMeasureSpec(goneAt.width().toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(goneAt.height().toInt(), MeasureSpec.EXACTLY))
+        setMeasuredDimension(winW, winH)
+    }
+
+    override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val x = left0()
+        gone?.layout(goneAt.left.toInt() - x, goneAt.top.toInt(), goneAt.right.toInt() - x, goneAt.bottom.toInt())
+        body?.layout(to.left.toInt() - x, to.top.toInt(), to.right.toInt() - x, to.bottom.toInt())
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val s = skin ?: return
+        canvas.save()
+        canvas.translate(-left0().toFloat(), 0f)
+        s.under(canvas)
+        p.style = Paint.Style.FILL
+        p.shader = null
+        p.color = if (notch != null) BLACK else plain
+        canvas.drawRoundRect(s.q, s.rad, s.rad, p)
+        faceOld?.let { face(canvas, it, 1f) }
+        if (faceOld != null && face == null) {
+            p.color = alpha(if (notch != null) BLACK else plain, (mixed * 255).toInt())
+            canvas.drawRoundRect(s.q, s.rad, s.rad, p)
+        }
+        face?.let { face(canvas, it, mixed) }
+        canvas.restore()
+    }
+
+    private val plain = Ui.c.pop
+
+    private fun face(canvas: Canvas, b: Bitmap, a: Float) {
+        val s = skin ?: return
+        if (a <= 0f) return
+        val m = Matrix()
+        // Wird die Fläche beim Wachsen höher als ihr Bild, dehnt es sich mit.
+        m.setScale(2f, maxOf(2f, s.q.height() / b.height))
+        m.postTranslate(s.q.centerX() - b.width, s.q.top)
+        p.shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(m) }
+        p.color = alpha(0xFFFFFF, (a * 255).toInt())
+        canvas.drawRoundRect(s.q, s.rad, s.rad, p)
+        p.shader = null
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val s = skin ?: return
+        val x = left0().toFloat()
+        canvas.save()
+        if (run != null || waiting) {
+            // Nur während der Bewegung: Inhalt ragt nicht über die wachsende Fläche hinaus.
+            clip.reset()
+            clip.addRoundRect(RectF(s.q.left - x, s.q.top, s.q.right - x, s.q.bottom), s.rad, s.rad, Path.Direction.CW)
+            canvas.clipPath(clip)
+        }
+        super.dispatchDraw(canvas)
+        canvas.restore()
+        canvas.save()
+        canvas.translate(-x, 0f)
+        s.over(canvas)
+        canvas.restore()
+        if (s.alive) postInvalidateOnAnimation()
+    }
+
+    /**
+     * Malt die Fläche in halber Auflösung: oben die ruhige Farbe (in der Notch echtes Schwarz bis unter die Kamera),
+     * nach unten milchig heller mit einem Hauch der Farbe des Anrufers und zarten Wellen. Die Glas-Knöpfe brechen genau dieses Bild.
+     */
+    private fun paint(color: Int, n: Notch?): Bitmap {
+        val w = maxOf(1, (to.width() / 2).toInt())
+        val h = maxOf(1, (to.height() / 2).toInt())
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.scale(0.5f, 0.5f)
+        val q = Paint(Paint.ANTI_ALIAS_FLAG)
+        val fw = to.width()
+        val fh = to.height()
+        val top = if (n != null) BLACK else Ui.c.pop
+        c.drawColor(top)
+        val y = if (n != null) min(px(n.mid + n.cam.coerceAtMost(60) / 2f + 3) - to.top, fh * 0.6f) else fh * 0.2f
+        val all = RectF(0f, 0f, fw + 2, fh + 2)
+        q.shader = LinearGradient(0f, y, 0f, fh, alpha(Ui.c.popLow, 0), Ui.c.popLow, Shader.TileMode.CLAMP)
+        c.drawRoundRect(all, 0f, 0f, q)
+        q.shader = LinearGradient(0f, y, 0f, fh, alpha(color, 0), alpha(color, if (Ui.c.dark) 0x30 else 0x24), Shader.TileMode.CLAMP)
+        c.drawRoundRect(all, 0f, 0f, q)
+        val z = fh - y
+        for (i in 0..2) {
+            val o = y + z * (0.12f + 0.3f * i)
+            val w1 = Path()
+            w1.moveTo(-px(8f), o + z * 0.30f)
+            w1.cubicTo(fw * 0.22f, o - z * 0.05f, fw * 0.36f, o + z * 0.62f, fw * 0.62f, o + z * 0.30f)
+            w1.cubicTo(fw * 0.80f, o + z * 0.08f, fw * 0.92f, o + z * 0.06f, fw + px(8f), o + z * 0.18f)
+            w1.lineTo(fw + px(8f), fh + px(8f))
+            w1.lineTo(-px(8f), fh + px(8f))
+            w1.close()
+            q.style = Paint.Style.FILL
+            q.shader = LinearGradient(0f, o, 0f, fh, alpha(color, if (Ui.c.dark) 0x1C else 0x20), alpha(color, 0), Shader.TileMode.CLAMP)
+            c.drawPath(w1, q)
+            q.shader = null
+            q.style = Paint.Style.STROKE
+            q.strokeWidth = px(1f)
+            q.color = alpha(color, 0x2E)
+            c.drawPath(w1, q)
+        }
+        return bmp
+    }
+
     fun tick() { vm?.let { v -> Ui.island(notch != null) { live.forEach { it(v) } } } }
 
-    /** Zieht sich zurück; danach entfernt der Dienst das Fenster. */
+    /** Fließt zurück in die Kamera; danach entfernt der Dienst das Fenster. */
     fun leave() {
-        if (notch == null) { animate().translationY(-px(240f)).setDuration(220).start(); return }
-        pivotX = width / 2f
-        pivotY = 0f
-        animate().scaleX(0.35f).scaleY(0.2f).setDuration(220).start()
+        val s = skin ?: return
+        val b = body ?: return
+        run?.cancel()
+        gone?.let { removeView(it) }
+        gone = b
+        goneAt.set(to)
+        body = null
+        b.off()
+        leaving = true
+        from.set(s.q)
+        radFrom = s.rad
+        start(to, notch)
+        radTo = to.height() / 2
+        faceOld = face
+        face = null
+        mixed = 0f
+        window(maxOf(from.bottom, to.bottom))
+        if (!moving) { visibility = INVISIBLE; return }
+        val p0 = s.power
+        val b0 = s.black
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 280
+        a.interpolator = PathInterpolator(0.4f, 0f, 0.6f, 1f)
+        a.addUpdateListener {
+            val k = it.animatedValue as Float
+            val w = mix(from.width(), to.width(), k)
+            val h = mix(from.height(), to.height(), soft(k * 1.1f))
+            val cx = mix(from.centerX(), to.centerX(), k)
+            val y = mix(from.top, to.top, k)
+            s.q.set(cx - w / 2, y, cx + w / 2, y + h)
+            s.rad = min(mix(radFrom, radTo, k), min(w, h) / 2)
+            mixed = soft(k * 2f)
+            s.power = mix(p0, 0f, k)
+            s.black = mix(b0, if (notch != null) 1f else 0f, mixed)
+            b.alpha = 1 - soft(k * 2.4f)
+            fade(b, 1 - 0.3f * k, goneAt, soft(k * 2.4f))
+            invalidate()
+        }
+        run = a
+        a.start()
     }
 
     /** Wischen: nach oben kleiner, nach unten Vollbild. */
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (leaving) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY }
             MotionEvent.ACTION_MOVE -> {
@@ -362,7 +695,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private var name = Name(emptyList(), 17f)
 
     private val ruler = Paint(Paint.ANTI_ALIAS_FLAG)
-    private companion object { const val SMALL = 17f; const val BLACK = 0xFF000000.toInt(); const val APART = 18 }
+    private companion object { const val SMALL = 19f; const val CALL = 52; const val BLACK = 0xFF000000.toInt(); const val APART = 16 }
     private fun wide(s: String, size: Float): Float {
         ruler.typeface = Ui.med
         ruler.textSize = px(size)
@@ -376,8 +709,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
      */
     private fun plan(p: Person, m: Pop, n: Notch?) {
         val ring = m == Pop.RING
-        val avatar = if (ring) 54 else 48
-        val buttons = if (ring) 110 + APART else 104
+        val avatar = if (ring) 54 else 50
+        val buttons = if (ring) 2 * CALL + 8 + APART else 104
         val gap = if (n != null) Notch.GAP else 12
         val pad = n?.pad ?: 14
         val x = gap + pad + avatar + 12f
@@ -402,20 +735,20 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 return if (h <= avatar + 14) Math.ceil(h.toDouble()).toInt() else null
             }
             fun take(x: Name) { beside = true; dodge = free; name = x }
-            for (z in floatArrayOf(17f, 16f, 15f, 14f, 13f)) {
+            for (z in floatArrayOf(21f, 20f, 19f, 18f, 17f, 16f, 15f, 14f, 13f)) {
                 // Teilbare Namen lieber auf zwei Zeilen als winzig.
-                if (z < 14f && cuts.isNotEmpty()) break
+                if (z < 16f && cuts.isNotEmpty()) break
                 val h = room(SMALL, z * 1.26f, 0f)
                 if (h != null && wide(s, z) <= full) return take(Name(listOf(s), z, h))
             }
-            for (z in floatArrayOf(15f, 14f, 13f)) {
+            for (z in floatArrayOf(18f, 17f, 16f, 15f, 14f, 13f)) {
                 val h = room(SMALL + z * 1.26f, z * 1.26f, 0f) ?: continue
                 cut(z) { a, b -> wide(a, z) <= toCam && wide(b, z) <= full }?.let { return take(Name(listOf(it.first, it.second), z, h)) }
             }
         }
         val w = end - x
-        name = listOf(17f, 16f, 15f).firstOrNull { wide(s, it) <= w }?.let { Name(listOf(s), it) }
-            ?: listOf(16f, 15f, 14f).firstNotNullOfOrNull { z -> cut(z) { a, b -> wide(a, z) <= w && wide(b, z) <= w }?.let { Name(listOf(it.first, it.second), z) } }
+        name = listOf(21f, 20f, 19f, 18f, 17f, 16f).firstOrNull { wide(s, it) <= w }?.let { Name(listOf(s), it) }
+            ?: listOf(18f, 17f, 16f, 15f, 14f).firstNotNullOfOrNull { z -> cut(z) { a, b -> wide(a, z) <= w && wide(b, z) <= w }?.let { Name(listOf(it.first, it.second), z) } }
             ?: Name(listOf(s), if (wide(s, 14f) <= w) 14f else 13f)
     }
 
@@ -426,24 +759,24 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     }
 
     private fun btn(s: String, d: String, f: () -> Unit) =
-        pill(context, s, 14f, d, 18f, Ui.c.inPop, Ui.c.inPopSt, side = 4, gap = 6, f = f)
+        pill(context, s, if (Ui.w < 390) 14.5f else 16f, d, if (Ui.w < 390) 20f else 22f, Ui.c.inPop, Ui.c.inPopSt, w = 500, side = 2, gap = 6, f = f)
 
     private fun ring(v: CallVm) = col(context) {
         pad(14, 14, 14, 14)
         add(row(context) {
             add(row(context) {
                 add(Avatar(context, 54f, 20f).set(v.p), r = 12)
-                add(who(text(context, "Ruft an", 13f, Ui.c.mut)), 0, if (name.h > 0) name.h else WRAP, 1f)
+                add(who(text(context, "Ruft an", 15f, Ui.c.ink2)), 0, if (name.h > 0) name.h else WRAP, 1f)
                 tap("${v.p.name}, im Vollbild öffnen", false) { act(A.FULL, null) }
             }, 0, WRAP, 1f)
-            add(callBtn(context, false, 50, 24f, "Ablehnen") { act(A.DECLINE, null) }, 50, 50, l = 10)
-            add(callBtn(context, true, 50, 24f, "Annehmen") { act(A.ACCEPT, null) }, 50, 50, l = APART, r = dodge)
+            add(callBtn(context, false, CALL, 28f, "Ablehnen") { act(A.DECLINE, null) }, CALL, CALL, l = 8)
+            add(callBtn(context, true, CALL, 28f, "Annehmen") { act(A.ACCEPT, null) }, CALL, CALL, l = APART, r = dodge)
         }, MATCH)
         add(row(context) {
-            add(btn("Nachricht", I.msg) { act(A.SHEET, "quick") }, 0, 44, 1f)
-            add(btn("Erinnern", I.clock) { act(A.REMIND, null) }, 0, 44, 1f, l = 8)
-            if (v.p.known || v.p.number.isEmpty()) add(btn("Lautlos", I.belloff) { act(A.SILENCE, null) }, 0, 44, 1f, l = 8)
-            else add(btn("Sperren", I.block) { act(A.BLOCK, null) }, 0, 44, 1f, l = 8)
+            add(btn("Nachricht", I.msg) { act(A.SHEET, "quick") }, 0, 50, 1f)
+            add(btn("Erinnern", I.clock) { act(A.REMIND, null) }, 0, 50, 1f, l = 8)
+            if (v.p.known || v.p.number.isEmpty()) add(btn("Lautlos", I.belloff) { act(A.SILENCE, null) }, 0, 50, 1f, l = 8)
+            else add(btn("Sperren", I.block) { act(A.BLOCK, null) }, 0, 50, 1f, l = 8)
         }, MATCH, t = 12)
     }
 
@@ -459,21 +792,21 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     private fun call(v: CallVm) = col(context) {
         pad(14, 14, 14, 14)
         add(row(context) {
-            add(Avatar(context, 48f, 18f).set(v.p), r = 12)
-            val st = text(context, "", 13f, Ui.c.okt)
-            live.add { st.text = statusOf(it).replace("Pausiert", "Pause"); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.mut) }
+            add(Avatar(context, 50f, 20f).set(v.p), r = 12)
+            val st = text(context, "", 15f, Ui.c.okt)
+            live.add { st.text = statusOf(it).replace("Pausiert", "Pause"); st.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.ink2) }
             add(who(st), 0, if (name.h > 0) name.h else WRAP, 1f)
-            add(iconBtn(context, I.up, 44, 20f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
-            add(iconBtn(context, I.exp, 44, 20f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8, r = dodge)
+            add(iconBtn(context, I.up, 44, 25f, "Klein machen", Ui.c.inPop, Ui.c.inPopSt) { act(A.MINI, null) }, 44, 44, l = 8)
+            add(iconBtn(context, I.exp, 44, 23f, "Vollbild", Ui.c.inPop, Ui.c.inPopSt) { act(A.FULL, null) }, 44, 44, l = 8, r = dodge)
         }, MATCH)
         // Nur das Übliche. Tasten, Notiz, zweiter Anruf usw. gibt es im Vollbild.
         add(row(context, Gravity.TOP) {
             clipChildren = false
-            for (k in listOf("spk", "mute", "hold")) add(control(context, k, 60, 26f, 12f, true, live, act), 0, WRAP, 1f)
+            for (k in listOf("spk", "mute", "hold")) add(control(context, k, 66, 32f, if (Ui.w < 390) 11.5f else 14f, true, live, act), 0, WRAP, 1f)
             add(col(context, Gravity.CENTER_HORIZONTAL) {
                 clipChildren = false
-                add(callBtn(context, false, 60, 28f, "Auflegen") { act(A.HANG, null) }, 60, 60)
-                add(text(context, "Auflegen", 12f).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 6)
+                add(callBtn(context, false, 66, 34f, "Auflegen") { act(A.HANG, null) }, 66, 66)
+                add(text(context, "Auflegen", if (Ui.w < 390) 11.5f else 14f, w = 500).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 6)
             }, 0, WRAP, 1f)
         }, MATCH, t = 16)
     }
@@ -481,19 +814,19 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
     /** Schmale Leiste rund um die Kamera: links die Person, rechts die Zeit. */
     private fun island(v: CallVm, n: Notch) = row(context) {
         add(row(context, Gravity.CENTER_VERTICAL or Gravity.LEFT) {
-            pad(5, 0, 0, 0)
-            add(Avatar(context, n.bar - 10f, 11f).set(v.p))
-        }, 62, n.bar)
+            pad(4, 0, 0, 0)
+            add(Avatar(context, n.bar - 8f, 14f).set(v.p))
+        }, 68, n.bar)
         add(View(context), if (n.cam > 120) 30 else n.cam, 1)
         add(row(context, Gravity.CENTER_VERTICAL or Gravity.RIGHT) {
             pad(0, 0, 12, 0)
-            val t = text(context, "", 14f, Ui.c.okt, 500)
+            val t = text(context, "", 16f, Ui.c.okt, 500)
             add(t)
             live.add {
                 t.text = if (it.phase == Phase.DIAL) "Ruft an" else if (it.phase == Phase.HOLD) "Pause" else statusOf(it)
                 t.setTextColor(if (it.phase == Phase.ACTIVE) Ui.c.okt else Ui.c.ink2)
             }
-        }, 62, n.bar)
+        }, 68, n.bar)
         tap("Anruf mit ${v.p.name} öffnen", false) { act(A.POP, null) }
     }
 
@@ -560,10 +893,12 @@ private fun control(ctx: Context, k: String, size: Int, icon: Float, label: Floa
 
 /* ===================== Vollbild ===================== */
 
-class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
+class FullView(ctx: Context, private val act: Act, private val moving: Boolean = false) : FrameLayout(ctx), Pane {
     private val waves = Waves(ctx, true)
     private val body = FrameLayout(ctx)
-    private val sheet = FrameLayout(ctx)
+    /** Liegt über dem Wellenbild: Knöpfe darin sind normale Flächen, kein Glas auf den Wellen. */
+    private val sheet = object : FrameLayout(ctx), Pane { override val back: Bitmap? get() = null }
+    override val back: Bitmap? get() = waves.picture()
     private val live = ArrayList<(CallVm) -> Unit>()
     private var key: Any? = null
     private var sheetKey: Any? = null
@@ -598,13 +933,15 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         if (k != key) {
             key = k
             live.clear()
-            body.removeAllViews()
-            body.put(when {
+            val old = body.getChildAt(body.childCount - 1)
+            while (body.childCount > 1) body.removeViewAt(0)
+            val next: View = body.put(when {
                 v.phase == Phase.RING -> ring(v)
                 v.phase == Phase.END -> ended(v)
                 keys -> pad(v)
                 else -> talk(v)
             })
+            if (old != null) swap(old, next)
         }
         val s: Any? = when {
             v.second != null -> v.second
@@ -635,6 +972,22 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         live.forEach { it(v) }
     }
 
+    /** Weicher Übergang zwischen Klingeln, Gespräch, Tasten und „Beendet“. */
+    private fun swap(old: View, next: View) {
+        if (!moving) { body.removeView(old); return }
+        old.off()
+        old.animate().cancel()
+        old.pivotX = body.width / 2f
+        old.pivotY = body.height * 0.4f
+        old.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(170).withEndAction { body.removeView(old) }.start()
+        next.alpha = 0f
+        next.pivotX = body.width / 2f
+        next.pivotY = body.height * 0.4f
+        next.scaleX = 1.05f
+        next.scaleY = 1.05f
+        next.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(70).setDuration(380).setInterpolator(ease).start()
+    }
+
     fun tick() = vm?.let { v -> live.forEach { it(v) } }
 
     private fun collapse(v: CallVm, f: FrameLayout) {
@@ -642,7 +995,7 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
     }
 
     private fun title(l: LinearLayout, v: CallVm, size: Float) {
-        val st = text(context, "", 17f, Ui.c.ink2, center = true)
+        val st = text(context, "", 18f, Ui.c.ink2, center = true)
         l.add(st, MATCH)
         live.add { st.text = if (it.phase == Phase.RING) listOf("Eingehender Anruf", it.p.label).filter { s -> s.isNotEmpty() }.joinToString(" · ") else statusOf(it) }
         val len = v.p.name.length
@@ -654,6 +1007,9 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         ruler.textSize = px(100f)
         val w = (if (one) listOf(v.p.name) else v.p.name.split(' ')).maxOf { ruler.measureText(it) } / Ui.d
         if (w > 0) fs = min(fs, (Ui.w - 48) / w * 100f)
+        // Sehr lange Namen so klein, dass sie sicher auf zwei Zeilen passen.
+        val all = ruler.measureText(v.p.name) / Ui.d
+        if (!one && all > 0) fs = min(fs, (Ui.w - 48) * 1.6f / all * 100f)
         l.add(text(context, v.p.name, fs, w = 300, center = true, lines = if (one) 1 else 2), MATCH, t = 6)
     }
 
@@ -664,8 +1020,8 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
             title(this, v, 46f)
             add(FrameLayout(context).apply { put(Avatar(context, 188f, 76f, 32f).set(v.p), WRAP, WRAP, Gravity.CENTER) }, MATCH, 0, 1f, t = 8, b = 8)
             add(row(context) {
-                add(pill(context, "Nachricht", 15f, I.msg) { act(A.SHEET, "quick") }, WRAP, 44)
-                add(pill(context, "Erinnern", 15f, I.clock) { act(A.REMIND, null) }, WRAP, 44, l = 10)
+                add(pill(context, "Nachricht", 17f, I.msg, 23f, w = 500) { act(A.SHEET, "quick") }, WRAP, 50)
+                add(pill(context, "Erinnern", 17f, I.clock, 23f, w = 500) { act(A.REMIND, null) }, WRAP, 50, l = 10)
             }, b = if (v.swipe) 32 else 36)
             if (v.swipe) {
                 add(Slide(context, "Zum Annehmen wischen") { act(A.ACCEPT, null) }, 330, 84)
@@ -685,7 +1041,7 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
 
     private fun big(ok: Boolean, s: String, a: A) = col(context, Gravity.CENTER_HORIZONTAL) {
         add(callBtn(context, ok, 84, 38f, s) { act(a, null) }, 84, 84)
-        add(text(context, s, 15f).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 8)
+        add(text(context, s, 16f, w = 500).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 8)
     }
 
     private fun talk(v: CallVm) = FrameLayout(context).apply {
@@ -709,10 +1065,10 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
                     clipChildren = false
                     for ((j, k) in r.withIndex()) {
                         val b: View = if (k.isEmpty()) col(context, Gravity.CENTER_HORIZONTAL) {
-                            add(callBtn(context, false, 76, 34f, "Auflegen") { act(A.HANG, null) }, 76, 76)
-                            add(text(context, "Auflegen", 13f).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 6)
-                        } else control(context, k, 76, 32f, 13f, false, live, act)
-                        add(b, 88, WRAP, l = if (j == 0) 0 else 28)
+                            add(callBtn(context, false, 78, 38f, "Auflegen") { act(A.HANG, null) }, 78, 78)
+                            add(text(context, "Auflegen", 14.5f, w = 500).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, t = 6)
+                        } else control(context, k, 78, 37f, 14.5f, false, live, act)
+                        add(b, 98, WRAP, l = if (j == 0) 0 else 14)
                     }
                 }, t = if (i == 0) 0 else if (Ui.small) 10 else 18)
         })
@@ -781,7 +1137,7 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
 
     private fun secondCall(p: Person) {
         val r = Ui.nested(Ui.cornerTop, 12f, 36f)
-        val host = PopHost(context, r, 20f, p.color, true)
+        val host = PopHost(context, r, p.color, true)
         host.pad(12, 6, 12, 32)
         host.put(col(context) {
             pad(16, 16, 16, 12)
@@ -930,7 +1286,7 @@ class Pad(ctx: Context, size: Int, gapX: Int, gapY: Int, long: ((Char) -> Boolea
             for (x in 0..2) {
                 val c = "123456789*0#"[y * 3 + x]
                 val k = col(ctx, Gravity.CENTER) {
-                    background = tapShape(Ui.c.gl, Ui.c.st, PILL)
+                    background = tapGlass(Ui.c.gl, Ui.c.st, PILL)
                     add(text(ctx, c.toString(), 34f, w = 300, center = true).apply { if (c == '*') translationY = px(5f) })
                     val s = sub[y * 3 + x]
                     if (s.isNotEmpty()) add(text(ctx, s, 11f, Ui.c.mut, 500, center = true).apply { letterSpacing = 0.12f }, t = -2)

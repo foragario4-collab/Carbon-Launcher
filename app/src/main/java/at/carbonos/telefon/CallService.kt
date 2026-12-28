@@ -21,6 +21,7 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.PowerManager
 import android.os.Vibrator
 import android.provider.Settings
@@ -278,12 +279,10 @@ class CallService : InCallService() {
             Hub.form == Form.MINI -> Pop.MINI
             else -> Pop.CALL
         }
-        val screenW = resources.displayMetrics.widthPixels
         // Beim Klingeln übernimmt das Pop-up kurz den Fokus und darf so die Statusleiste ausblenden, ganz ohne Bedienungshilfe.
         // Im Gespräch nicht, sonst könnte man in anderen Apps nichts mehr eintippen.
         fun hides(helper: Boolean, n: Notch?) = n != null && !helper && !barStays && (mode == Pop.RING || mode == Pop.QUICK)
         val calm = LayoutParams.FLAG_NOT_FOCUSABLE
-        val w = if (mode == Pop.MINI) LayoutParams.WRAP_CONTENT else minOf(screenW, dp(460))
         var view = pop
         if (view == null) {
             barStays = false
@@ -292,18 +291,28 @@ class CallService : InCallService() {
             val wm = (helper ?: this).getSystemService(WindowManager::class.java)
             hiding = hides(helper != null, n)
             view = PopView(this, Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f, if (hiding) n?.copy(touch = true) else n) { a, x -> Hub.act(this, a, x) }
-            val p = LayoutParams(w, LayoutParams.WRAP_CONTENT,
+            view.show(v, mode)
+            val p = LayoutParams(view.winW, view.winH,
                 if (helper != null) LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else LayoutParams.TYPE_APPLICATION_OVERLAY,
                 (if (hiding) 0 else calm) or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
             p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            p.x = shift(n, mode, helper != null)
+            p.x = view.winX
+            // Android schiebt Fenster sonst bei jeder Größenänderung selbst herum. Die Bewegung macht nur die Fläche.
+            if (Build.VERSION.SDK_INT >= 34) p.setCanPlayMoveAnimation(false)
+            p.windowAnimations = 0
             p.title = "Anruf"
             if (n != null) {
                 p.flags = p.flags or LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 p.setFitInsetsTypes(0)
                 p.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
-            view.show(v, mode)
+            val made = view
+            view.frame = {
+                p.width = made.winW
+                p.height = made.winH
+                p.x = made.winX
+                if (made.isAttachedToWindow) try { wm.updateViewLayout(made, p) } catch (e: Exception) { }
+            }
             try { wm.addView(view, p) } catch (e: Exception) {
                 full()
                 return
@@ -319,10 +328,7 @@ class CallService : InCallService() {
             val hide = hides(helper, view.notch)
             view.notch = view.notch?.copy(touch = helper || hide)
             view.show(v, mode)
-            val x = shift(view.notch, mode, helper)
-            if (p.width != w || p.x != x || hide != hiding) {
-                p.width = w
-                p.x = x
+            if (hide != hiding) {
                 p.flags = if (hide) p.flags and calm.inv() else p.flags or calm
                 if (!hide && hiding) view.windowInsetsController?.show(WindowInsets.Type.statusBars())
                 hiding = hide
@@ -331,9 +337,6 @@ class CallService : InCallService() {
             }
         }
     }
-
-    /** Die Mini-Leiste sitzt genau mittig um die Kamera, auch wenn die nicht in der Bildschirmmitte ist. */
-    private fun shift(n: Notch?, m: Pop, touch: Boolean) = if (n != null && touch && m == Pop.MINI) dp(n.cx) - resources.displayMetrics.widthPixels / 2 else 0
 
     private fun hideBar(v: PopView) {
         val ask = Runnable {
@@ -357,7 +360,7 @@ class CallService : InCallService() {
         val wm = popWm
         popWm = null
         v.leave()
-        Hub.main.postDelayed({ try { wm?.removeViewImmediate(v) } catch (e: Exception) { } }, 230)
+        Hub.main.postDelayed({ try { wm?.removeViewImmediate(v) } catch (e: Exception) { } }, 300)
     }
 
     /* ---------- Mitteilung ---------- */

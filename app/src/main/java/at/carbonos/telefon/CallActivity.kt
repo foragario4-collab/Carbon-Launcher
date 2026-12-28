@@ -37,7 +37,7 @@ class CallActivity : Activity() {
         setShowWhenLocked(true)
         wake(Hub.vm()?.phase == Phase.RING)
         edgeToEdge()
-        view = FullView(this) { a, x -> Hub.act(this, a, x) }
+        view = FullView(this, { a, x -> Hub.act(this, a, x) }, android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f)
         view.keep = { Hub.keepNote(it) }
         view.setOnApplyWindowInsetsListener { _, i ->
             view.insets(i.systemWindowInsetTop, i.systemWindowInsetBottom)
