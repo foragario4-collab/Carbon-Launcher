@@ -135,7 +135,7 @@ object Repo {
         val f = when {
             diff <= 0 -> "HH:mm"
             diff == 1 -> return "Gestern"
-            diff < 7 -> "EEEE"
+            diff < 7 -> if (Ui.w < 390) "EEE" else "EEEE"
             a.get(Calendar.YEAR) == b.get(Calendar.YEAR) -> "d. MMM"
             else -> "dd.MM.yy"
         }

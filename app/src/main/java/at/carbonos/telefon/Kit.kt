@@ -42,7 +42,7 @@ class Colors(val dark: Boolean, island: Boolean = false) {
     val bg = p(0xFF0D0E10, 0xFFECE6DA)
     val ink = p(0xFFF2F2F4, 0xFF2A2722)
     val ink2 = p(0xC7EBEBF5, 0xD92A2722)
-    val mut = p(0x9EEBEBF5, 0xB82A2722)
+    val mut = p(0xBDEBEBF5, 0xCC2A2722)
     val faint = p(0x4DEBEBF5, 0x592A2722)
     val ac = p(0xFFA9D2F2, 0xFF5E7D4E)
     val aci = p(0xFF0B1A26, 0xFFFFFFFF)
@@ -184,6 +184,30 @@ fun field(ctx: Context, hint: String, value: String, type: Int, lines: Int = 1):
 class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = false, val down: Boolean = false, val low: Int = 0, val cam: FloatArray? = null) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val q = RectF()
+    /** Milchige Karte: zeigt den Hintergrund weich verschwommen, damit Text darauf ruhig steht. */
+    private val frost = fill != 0 && (fill == Ui.c.gl || fill == Ui.c.thick)
+    private val strong = fill == Ui.c.thick
+    private val night = Ui.c.dark
+    private val at = FloatArray(2)
+    private val m = Matrix()
+
+    /** Verschwommenes Bild und Milchton. false: kein passender Hintergrund. */
+    private fun milky(canvas: Canvas, rad: Float): Boolean {
+        val pane = paneOf(this, at) ?: return false
+        val pic = pane.soft ?: return false
+        m.setScale(pane.softScale, pane.softScale)
+        m.postTranslate(-at[0], -at[1])
+        p.style = Paint.Style.FILL
+        p.color = 0xFFFFFFFF.toInt()
+        p.isFilterBitmap = true
+        p.shader = BitmapShader(pic, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(m) }
+        canvas.drawRoundRect(q, rad, rad, p)
+        p.shader = null
+        p.color = if (night) alpha(0xD4DEEA, if (strong) 0x4A else 0x26) else alpha(0xFFFFFF, if (strong) 0xD9 else 0x9E)
+        canvas.drawRoundRect(q, rad, rad, p)
+        return true
+    }
+
     override fun draw(canvas: Canvas) {
         val b = bounds
         val sw = if (stroke == 0) 0f else maxOf(1f, px(1f))
@@ -194,7 +218,8 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
         val rad = min(px(r), min(q.width(), q.height()) / 2)
         canvas.save()
         canvas.clipRect(b)
-        if (fill != 0) {
+        val ice = frost && milky(canvas, rad)
+        if (fill != 0 && !ice) {
             p.style = Paint.Style.FILL
             p.color = fill
             // Nach unten etwas heller: gibt der Fläche Tiefe.
@@ -208,6 +233,15 @@ class Shape(val fill: Int, val stroke: Int, val r: Float, val up: Boolean = fals
             p.strokeWidth = sw
             p.color = stroke
             canvas.drawRoundRect(q, rad, rad, p)
+            if (ice && !up) {
+                // Licht fällt von oben auf die Kante.
+                val hi = if (night) 0x73 else 0xFF
+                p.color = 0xFFFFFFFF.toInt()
+                p.strokeWidth = px(1.2f)
+                p.shader = LinearGradient(0f, q.top, 0f, q.top + px(34f), alpha(0xFFFFFF, hi), alpha(0xFFFFFF, 0), Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(q, rad, rad, p)
+                p.shader = null
+            }
         }
         canvas.restore()
     }
@@ -244,7 +278,7 @@ fun View.tap(desc: String? = null, shrink: Boolean = true, f: () -> Unit) {
 fun View.off() {
     isEnabled = false
     setOnTouchListener(null)
-    setOnClickListener(null)
+    if (this !is android.widget.AdapterView<*>) setOnClickListener(null)
     isClickable = false
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     if (this is android.view.ViewGroup) for (i in 0 until childCount) getChildAt(i)?.off()
@@ -521,6 +555,7 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
     private fun build() {
         fills.clear()
         pic = null
+        dull = null
         if (width == 0 || height == 0) return
         top = if (hideCam && Ui.c.dark) LinearGradient(0f, px(90f), 0f, px(260f), 0xFF000000.toInt(), Ui.c.bg, Shader.TileMode.CLAMP) else null
         val sx = width / 390f; val sy = height / 844f
@@ -540,6 +575,16 @@ class Waves(ctx: Context, private val hideCam: Boolean = false) : View(ctx) {
     }
 
     private var pic: Bitmap? = null
+    private var dull: Bitmap? = null
+    /** Ganz klein gerechnet: vergrößert wirkt es wie durch Milchglas. */
+    fun blurred(): Bitmap? = dull ?: picture()?.let { a ->
+        // Stufenweise klein und wieder größer: so entsteht ein weicher Verlauf ohne sichtbare Kanten.
+        var b = a
+        repeat(5) { b = Bitmap.createScaledBitmap(b, maxOf(2, b.width / 2), maxOf(2, b.height / 2), true) }
+        repeat(3) { b = Bitmap.createScaledBitmap(b, b.width * 2, b.height * 2, true) }
+        b.also { dull = it }
+    }
+    val blurScale get() = dull?.let { width / it.width.toFloat() } ?: 1f
     /** Halb so großes Abbild für die Glas-Knöpfe. */
     fun picture(): Bitmap? {
         if (width == 0 || height == 0) return null
@@ -609,7 +654,7 @@ class Bars(ctx: Context, private val moving: Boolean) : View(ctx) {
 /** Runder Knopf mit Symbol. */
 fun iconBtn(ctx: Context, d: String, size: Int, icon: Float, desc: String, fill: Int = Ui.c.gl, stroke: Int = Ui.c.st, color: Int = Ui.c.ink, filled: Boolean = false, rot: Float = 0f, f: () -> Unit): FrameLayout {
     val v = FrameLayout(ctx)
-    v.background = tapGlass(fill, stroke, PILL)
+    v.background = if (fill == 0) tapShape(0, 0, PILL) else tapGlass(fill, stroke, PILL)
     v.minimumWidth = dp(size)
     v.minimumHeight = dp(size)
     v.put(Icon(ctx, d, icon, color, filled, rot), WRAP, WRAP, Gravity.CENTER)
@@ -690,18 +735,58 @@ class Switch(ctx: Context, on: Boolean) : View(ctx) {
     }
 }
 
-/** Zwei-Wege-Auswahl als Pille. */
-fun segment(ctx: Context, a: String, b: String, first: Boolean, f: (Boolean) -> Unit): LinearLayout {
-    val v = row(ctx)
-    v.background = Shape(Ui.c.gl, Ui.c.st, PILL)
-    v.pad(3, 3, 3, 3)
-    fun one(s: String, on: Boolean, pick: Boolean) {
-        val t = text(ctx, s, 15f, if (on) Ui.c.aci else Ui.c.ink, 500, center = true)
-        t.background = tapShape(if (on) Ui.c.ac else 0, 0, PILL)
-        t.tap(if (on) "$s, ausgewählt" else s, false) { if (!on) f(pick) }
-        v.add(t, 0, MATCH, 1f)
+/** Lässt eine Bewegung wie eine Feder ankommen. */
+class SpringMove(private val secs: Float, private val response: Float, private val damping: Float) : android.animation.TimeInterpolator {
+    override fun getInterpolation(x: Float) = if (x >= 1f) 1f else spring(x * secs, response, damping)
+}
+
+/** Reihe gleich breiter Felder, unter der eine Glas-Markierung zum gewählten Feld gleitet. */
+class Slider(ctx: Context, private val n: Int, inset: Int, private var at: Int) : FrameLayout(ctx) {
+    private val mark = View(ctx)
+    val cells = row(ctx)
+
+    init {
+        mark.background = tapGlass(Ui.c.ac, 0, PILL)
+        put(row(ctx) {
+            clipChildren = false
+            pad(inset, inset, inset, inset)
+            add(mark, 0, MATCH, 1f)
+            for (i in 1 until n) add(View(ctx), 0, MATCH, 1f)
+        })
+        cells.pad(inset, inset, inset, inset)
+        put(cells)
     }
-    one(a, first, true)
-    one(b, !first, false)
+
+    override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(c, l, t, r, b)
+        if (c) { mark.animate().cancel(); mark.translationX = at * mark.width.toFloat() }
+    }
+
+    fun slide(to: Int) {
+        at = to
+        if (mark.width == 0) return
+        mark.animate().translationX(to * mark.width.toFloat()).setDuration(620).setInterpolator(SpringMove(0.62f, 0.38f, 0.8f)).start()
+    }
+}
+
+/** Zwei-Wege-Auswahl als Pille. */
+fun segment(ctx: Context, a: String, b: String, first: Boolean, f: (Boolean) -> Unit): FrameLayout {
+    var on = first
+    val v = Slider(ctx, 2, 4, if (first) 0 else 1)
+    v.background = Shape(Ui.c.gl, Ui.c.st, PILL)
+    val c = Ui.c
+    val l = listOf(a, b).map { text(ctx, it, 16f, c.ink, 500, center = true) }
+    fun draw() {
+        for ((i, t) in l.withIndex()) {
+            val me = on == (i == 0)
+            t.setTextColor(if (me) c.aci else c.ink)
+            t.contentDescription = if (me) "${t.text}, ausgewählt" else t.text
+        }
+    }
+    for ((i, t) in l.withIndex()) {
+        t.tap(null, false) { if (on != (i == 0)) { on = i == 0; v.slide(i); draw(); f(on) } }
+        v.cells.add(t, 0, MATCH, 1f)
+    }
+    draw()
     return v
 }

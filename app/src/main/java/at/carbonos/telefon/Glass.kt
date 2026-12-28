@@ -1,5 +1,6 @@
 package at.carbonos.telefon
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -8,11 +9,15 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import kotlin.math.min
 
 /** Ansicht, deren Hintergrund man durch Glas-Knöpfe sieht. back = null: dort gibt es nur einfache Flächen. */
@@ -21,7 +26,36 @@ interface Pane {
     /** Verkleinerung des Bildes gegenüber dem Bildschirm und Lage seiner Ecke innerhalb der Ansicht. */
     val backScale: Float get() = 0.5f
     val backX: Float get() = 0f
+    /** Stark verschwommenes, kleines Abbild für milchige Karten und seine Verkleinerung. */
+    val soft: Bitmap? get() = null
+    val softScale: Float get() = 1f
     val backY: Float get() = 0f
+}
+
+/** Sucht den Hintergrund hinter einer Fläche und rechnet aus, wo sie darauf liegt. */
+fun paneOf(d: Drawable, at: FloatArray): Pane? {
+    var c: Any? = d.callback
+    while (c is Drawable) c = c.callback
+    var v: View = c as? View ?: return null
+    var x = 0f
+    var y = 0f
+    while (true) {
+        val up = v.parent as? View ?: return null
+        x += v.left - up.scrollX
+        y += v.top - up.scrollY
+        if (up is Pane) {
+            at[0] = x - up.backX
+            at[1] = y - up.backY
+            return up
+        }
+        v = up
+    }
+}
+
+/** Nach dem Scrollen liegt anderes hinter dem Glas: alle Flächen darin neu zeichnen. */
+fun View.regl() {
+    if (background != null) invalidate()
+    if (this is ViewGroup) for (i in 0 until childCount) getChildAt(i)?.regl()
 }
 
 object Glass {
@@ -70,7 +104,7 @@ half4 main(float2 p) {
     float3 mid = mix(soft(z, one * 3.2), soft(z, one * 1.4), 0.5);
     float3 rim = float3(at(p - n * push * 1.06).r, at(z).g, at(p - n * push * 0.94).b);
     float3 c = mix(mid, rim, t * t * 0.8);
-    c = mix(c, tint.rgb, tint.a * mix(1.0, 0.72, t * t));
+    c = mix(c, tint.rgb, tint.a * mix(1.0, tint.a > 0.9 ? 0.94 : 0.72, t * t));
     float f = dot(n, float2(-0.55, -0.835));
     float sp = f * f * (f > 0.0 ? 1.0 : 0.6);
     float line = 1.0 - clamp(abs(d - one * 0.8) / (one * 0.9), 0.0, 1.0);
@@ -92,34 +126,10 @@ class Lens(private val fill: Int, private val stroke: Int, private val r: Float)
     private var img: Bitmap? = null
     private val at = FloatArray(2)
 
-    private fun view(): View? {
-        var c: Any? = callback
-        while (c is Drawable) c = c.callback
-        return c as? View
-    }
-
-    /** Sucht den Hintergrund und rechnet aus, wo der Knopf darauf liegt. */
-    private fun pane(): Pane? {
-        var v: View = view() ?: return null
-        var x = 0f
-        var y = 0f
-        while (true) {
-            x += v.left
-            y += v.top
-            val up = v.parent as? View ?: return null
-            if (up is Pane) {
-                at[0] = x - up.backX
-                at[1] = y - up.backY
-                return up
-            }
-            v = up
-        }
-    }
-
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.isEmpty) return
-        val pane = if (Glass.on) pane() else null
+        val pane = if (Glass.on) paneOf(this, at) else null
         val pic = pane?.back
         val s = if (pic == null) null else sh ?: Glass.shader().also { sh = it }
         if (pic == null || s == null) { flat(canvas); return }
@@ -137,8 +147,8 @@ class Lens(private val fill: Int, private val stroke: Int, private val r: Float)
         s.setFloatUniform("r", min(px(r), min(w, h) / 2))
         s.setFloatUniform("edge", min(min(w, h) * 0.32f, px(20f)))
         s.setFloatUniform("one", px(1f))
-        s.setFloatUniform("lit", if (night) 1f else 0.8f)
-        s.setFloatUniform("tint", (t shr 16 and 255) / 255f, (t shr 8 and 255) / 255f, (t and 255) / 255f, if (solid) (if (night) 0.88f else 0.95f) else (t ushr 24) / 255f)
+        s.setFloatUniform("lit", if (night) 1f else if (solid) 0.45f else 0.8f)
+        s.setFloatUniform("tint", (t shr 16 and 255) / 255f, (t shr 8 and 255) / 255f, (t and 255) / 255f, if (solid) 0.94f else (t ushr 24) / 255f)
         p.shader = s
         canvas.save()
         canvas.translate(b.left.toFloat(), b.top.toFloat())
@@ -168,4 +178,87 @@ class Lens(private val fill: Int, private val stroke: Int, private val r: Float)
     override fun setColorFilter(colorFilter: ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * Echtes Glas über laufendem Inhalt: zeigt live, was dahinter liegt, weich verschwommen und am Rand gebogen.
+ * src: Ansichten dahinter, von unten nach oben. base: deckende Farbe, falls das Gerät keine Shader kann.
+ */
+class LiveGlass(ctx: Context, private val r: Float, private val tint: Int, private val base: Int, private val blur: Float, private val src: () -> List<View>) : View(ctx) {
+    private val node = if (Glass.on) RenderNode("glas") else null
+    private val sh = Glass.shader()
+    private val solid = Shape(base, Ui.c.popSt, r)
+    private val under = Ui.c.bg
+    private val night = Ui.c.dark
+    private val me = IntArray(2)
+    private val you = IntArray(2)
+    private var ready = false
+    private val before = ViewTreeObserver.OnPreDrawListener { record(); true }
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(
+        if (MeasureSpec.getMode(w) == MeasureSpec.EXACTLY) MeasureSpec.getSize(w) else 0,
+        if (MeasureSpec.getMode(h) == MeasureSpec.EXACTLY) MeasureSpec.getSize(h) else 0)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(before)
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(before)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        ready = false
+        val s = sh ?: return
+        val n = node ?: return
+        if (w == 0 || h == 0) return
+        s.setFloatUniform("size", w.toFloat(), h.toFloat())
+        s.setFloatUniform("org", 0f, 0f)
+        s.setFloatUniform("sc", 1f)
+        s.setFloatUniform("r", min(px(r), min(w, h) / 2f))
+        s.setFloatUniform("edge", min(min(w, h) * 0.3f, px(20f)))
+        s.setFloatUniform("one", px(1f))
+        s.setFloatUniform("lit", if (night) 0.8f else 0.7f)
+        s.setFloatUniform("tint", (tint shr 16 and 255) / 255f, (tint shr 8 and 255) / 255f, (tint and 255) / 255f, (tint ushr 24) / 255f)
+        n.setPosition(0, 0, w, h)
+        n.setRenderEffect(RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(s, "back"), RenderEffect.createBlurEffect(px(blur), px(blur), Shader.TileMode.CLAMP)))
+        ready = true
+    }
+
+    /** Vor jedem Bild merken, was gerade dahinter liegt. Kostet wenig, weil Android die fertigen Teile wiederverwendet. */
+    private fun record() {
+        val n = node ?: return
+        if (!ready || width == 0 || !isShown) return
+        val c = n.beginRecording(width, height)
+        try {
+            c.drawColor(under)
+            getLocationInWindow(me)
+            for (v in src()) {
+                v.getLocationInWindow(you)
+                c.save()
+                c.translate((you[0] - me[0]).toFloat(), (you[1] - me[1]).toFloat())
+                v.draw(c)
+                c.restore()
+            }
+        } catch (e: Exception) {
+            // Lieber eine normale Fläche als ein Absturz.
+            ready = false
+            post { invalidate() }
+        } finally { n.endRecording() }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val n = node
+        if (n != null && ready && canvas.isHardwareAccelerated) {
+            if (!n.hasDisplayList()) record()
+            canvas.drawRenderNode(n)
+        } else {
+            solid.setBounds(0, 0, width, height)
+            solid.draw(canvas)
+        }
+    }
 }

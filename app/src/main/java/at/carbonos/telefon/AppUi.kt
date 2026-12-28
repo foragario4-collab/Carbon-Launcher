@@ -148,11 +148,11 @@ fun numKey(n: String): String = plain(dialable(n).substringBefore(',').substring
 /** Zeile mit Person, wird beim Scrollen wiederverwendet. */
 private class PersonRow(ctx: Context, log: Boolean) : FrameLayout(ctx) {
     private val hair = View(ctx)
-    private val av = Avatar(ctx, if (log) 42f else 38f, if (log) 16f else 15f)
-    private val name = text(ctx, "", 17f, w = if (log) 500 else 400)
-    private val dir = Icon(ctx, I.inn, 14f, Ui.c.mut)
-    private val sub = text(ctx, "", 13f, Ui.c.mut)
-    private val time = text(ctx, "", 13f, Ui.c.mut)
+    private val av = Avatar(ctx, if (log) 46f else 42f, if (log) 18f else 17f)
+    private val name = text(ctx, "", 18f, w = 500)
+    private val dir = Icon(ctx, I.inn, 16f, Ui.c.mut)
+    private val sub = text(ctx, "", 14.5f, Ui.c.mut)
+    private val time = text(ctx, "", 14f, Ui.c.mut)
     private val info = FrameLayout(ctx)
     private var shape = -1
 
@@ -169,10 +169,10 @@ private class PersonRow(ctx: Context, log: Boolean) : FrameLayout(ctx) {
             if (log) {
                 add(time, l = 8)
                 info.background = tapShape(0, 0, PILL)
-                info.put(Icon(ctx, I.info, 22f, Ui.c.act), WRAP, WRAP, Gravity.CENTER)
+                info.put(Icon(ctx, I.info, 25f, Ui.c.act), WRAP, WRAP, Gravity.CENTER)
                 add(info, 44, 44, l = 2)
             }
-        }, MATCH, if (log) 64 else 56)
+        }, MATCH, if (log) 70 else 62)
     }
 
     fun base(p: Person, up: Boolean, down: Boolean) {
@@ -203,7 +203,7 @@ private class Rail(ctx: Context, private val go: (Char) -> Unit) : LinearLayout(
     init {
         orientation = VERTICAL
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        for (c in 'A'..'Z') add(text(ctx, c.toString(), 11f, Ui.c.act, 500, center = true), MATCH, 0, 1f)
+        for (c in 'A'..'Z') add(text(ctx, c.toString(), 12f, Ui.c.act, 500, center = true), MATCH, 0, 1f)
     }
     override fun onInterceptTouchEvent(e: MotionEvent) = true
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -216,18 +216,26 @@ private class Rail(ctx: Context, private val go: (Char) -> Unit) : LinearLayout(
 }
 
 /** Die ganze App-Oberfläche: Anrufe, Kontakte, Ziffern und alle Unterseiten. */
-class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
+class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx), Pane {
     private val c get() = Ui.c
     private val page = FrameLayout(ctx)
-    private val over = FrameLayout(ctx)
+    private val waves = Waves(ctx)
+    /** Menüs darin liegen auf eigenem Glas, nicht direkt auf den Wellen. */
+    private val over = object : FrameLayout(ctx), Pane { override val back: Bitmap? get() = null }
+    override val back: Bitmap? get() = waves.picture()
+    override val soft: Bitmap? get() = waves.blurred()
+    override val softScale: Float get() = waves.blurScale
     private val stack = ArrayList<() -> View>()
     private var top0 = 0
     private var bot0 = 0
     private var ime = false
     /** Höhe der Navigationsleiste in dp. Inhalte laufen darunter durch, statt abgeschnitten zu werden. */
     private var under = 0
-    private var nav: View? = null
     private var tab = 0
+    private val slider = Slider(ctx, 3, 5, 0)
+    private val marks = ArrayList<Triple<Icon, TextView, View>>()
+    /** Leiste unten: bleibt immer dieselbe, Inhalt läuft sichtbar darunter durch. */
+    private val nav = FrameLayout(ctx)
     private var missed = false
     private var dial = ""
     private var query = ""
@@ -237,15 +245,17 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
     private var refreshList: (() -> Unit)? = null
 
     init {
-        put(Waves(ctx))
+        put(waves)
         put(page)
+        buildNav()
+        put(nav, MATCH, NAV, Gravity.BOTTOM, 20, 0, 20, 12)
         put(over)
         root()
     }
 
     fun insets(top: Int, bottom: Int) {
         ime = bottom > dp(120)
-        nav?.visibility = if (ime) View.GONE else View.VISIBLE
+        nav.visibility = if (ime) View.GONE else View.VISIBLE
         if (stack.isEmpty() && tab == 1) refreshList?.invoke()
         if (top == top0 && bottom == bot0) return
         top0 = top
@@ -254,6 +264,8 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         val u = if (ime) under else (bottom / Ui.d + 0.5f).toInt()
         if (u != under) {
             under = u
+            (nav.layoutParams as LayoutParams).bottomMargin = dp(12 + under)
+            nav.requestLayout()
             if (!editing) { if (stack.isEmpty()) { keepPos(); show(tabs()) } else show(topPage()) }
         }
         over.setPadding(0, top, 0, bottom)
@@ -262,27 +274,79 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
     /* ---------- Navigation ---------- */
 
     private fun show(v: View, anim: Int = 0) {
-        page.removeAllViews()
+        while (page.childCount > 1) page.removeViewAt(0)
+        val old = page.getChildAt(0)
         page.put(v)
-        if (anim != 0) {
-            v.alpha = 0f
-            v.translationX = px(36f) * anim
-            v.animate().alpha(1f).translationX(0f).setDuration(260).setInterpolator(ease).start()
+        if (old == null) return
+        if (anim == 0) { page.removeView(old); return }
+        // Vorwärts taucht man in die Seite ein, zurück tritt man einen Schritt zurück. Reiter blenden nur weich über.
+        val deep = if (anim == 1) 0.07f else if (anim == -1) -0.07f else 0f
+        old.off()
+        old.animate().cancel()
+        v.alpha = 0f
+        for (x in listOf(old, v)) { x.pivotX = width / 2f; x.pivotY = height * 0.4f }
+        old.animate().alpha(0f).scaleX(1 + deep).scaleY(1 + deep).setDuration(180).withEndAction { page.removeView(old) }.start()
+        v.scaleX = if (deep == 0f) 0.985f else 1 - deep
+        v.scaleY = v.scaleX
+        v.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(50).setDuration(400).setInterpolator(ease).start()
+    }
+
+    private fun buildNav() {
+        nav.isClickable = true
+        nav.put(LiveGlass(context, PILL, alpha(c.pop, if (c.dark) 0x8C else 0x80), c.pop, 5f) { listOf(waves, page) })
+        nav.put(slider)
+        for ((i, x) in listOf("Anrufe" to I.clock, "Kontakte" to I.user, "Ziffern" to I.keys).withIndex()) {
+            val ic = Icon(context, x.second, 27f, c.ink)
+            val tx = text(context, x.first, 13f, c.ink, 500)
+            val cell = col(context, Gravity.CENTER) {
+                add(ic)
+                add(tx, t = 3)
+                tap(x.first, false) { if (i != tab) switchTab(i) }
+            }
+            marks.add(Triple(ic, tx, cell))
+            slider.cells.add(cell, 0, MATCH, 1f)
         }
+        lit()
+    }
+
+    private fun lit() {
+        for ((i, m) in marks.withIndex()) {
+            val on = i == tab
+            m.first.color = if (on) c.aci else c.ink
+            m.second.setTextColor(if (on) c.aci else c.ink)
+            m.third.contentDescription = if (on) "${m.second.text}, ausgewählt" else m.second.text
+        }
+    }
+
+    /** Auf Unterseiten gleitet die Leiste nach unten weg. */
+    private fun navTo(up: Boolean) {
+        nav.off(up)
+        nav.animate().translationY(if (up) 0f else px(NAV + 40f) + dp(under)).setDuration(if (up) 480 else 300).setInterpolator(ease).start()
+    }
+    private fun View.off(up: Boolean) { importantForAccessibility = if (up) IMPORTANT_FOR_ACCESSIBILITY_AUTO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+
+    private fun switchTab(t: Int) {
+        h.hideKeyboard(this)
+        keepPos()
+        tab = t
+        slider.slide(t)
+        lit()
+        root(2)
     }
 
     private fun root(anim: Int = 0) {
         editing = false
         stack.clear()
+        navTo(true)
         show(tabs(), anim)
     }
 
     private fun push(b: () -> View) {
         h.hideKeyboard(this)
         keepPos()
-        nav = null
         refreshList = null
         stack.add(b)
+        navTo(false)
         show(b(), 1)
     }
 
@@ -312,15 +376,15 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         val r = refreshList
         if (stack.isEmpty() && r != null) r()
         else if (stack.isNotEmpty()) {
-            val y = (page.getChildAt(0) as? ScrollView)?.scrollY ?: 0
+            val y = (page.getChildAt(page.childCount - 1) as? ScrollView)?.scrollY ?: 0
             show(topPage())
-            page.getChildAt(0)?.let { v -> v.post { v.scrollTo(0, y) } }
+            page.getChildAt(page.childCount - 1)?.let { v -> v.post { v.scrollTo(0, y) } }
         } else { keepPos(); show(tabs()) }
     }
 
     private fun keepPos() { list?.let { pos[tab] = it.firstVisiblePosition } }
 
-    fun openTab(t: Int) { keepPos(); close(); tab = t; root() }
+    fun openTab(t: Int) { keepPos(); close(); tab = t; slider.slide(t); lit(); root() }
     fun openDial(n: String) { dial = dialable(n); openTab(2) }
     fun openPerson(p: Person) { close(); push { contact(p) } }
     fun openNew(n: String) { close(); edit(Draft(numbers = mutableListOf(Num(n, "Mobil", 2)))) }
@@ -336,30 +400,12 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             1 -> people(this)
             else -> digits(this)
         }
-        val bar = row(context) {
-            background = Shape(c.pop, c.popSt, PILL)
-            isClickable = true
-            pad(4, 4, 4, 4)
-            for ((i, x) in listOf("Anrufe" to I.clock, "Kontakte" to I.user, "Ziffern" to I.keys).withIndex()) {
-                val on = i == tab
-                val fg = if (on) c.aci else c.ink
-                add(col(context, Gravity.CENTER) {
-                    background = tapShape(if (on) c.ac else 0, 0, PILL)
-                    add(Icon(context, x.second, 24f, fg))
-                    add(text(context, x.first, 12f, fg, 500), t = 3)
-                    tap(if (on) "${x.first}, ausgewählt" else x.first, false) { if (i != tab) openTab(i) }
-                }, 0, MATCH, 1f, l = if (i == 0) 0 else 2)
-            }
-        }
-        put(bar, MATCH, 68, Gravity.BOTTOM, 20, 0, 20, 12 + under)
-        nav = bar
-        bar.visibility = if (ime) View.GONE else View.VISIBLE
     }
 
     private fun head(title: String) = row(context) {
-        add(text(context, title, 34f), 0, WRAP, 1f)
-        add(iconBtn(context, I.plus, 44, 22f, "Neuer Kontakt") { edit(Draft()) }, 44, 44, l = 8)
-        add(iconBtn(context, I.slid, 44, 22f, "Einstellungen") { push { settings() } }, 44, 44, l = 8)
+        add(text(context, title, 35f, w = 500), 0, WRAP, 1f)
+        add(iconBtn(context, I.plus, 46, 26f, "Neuer Kontakt") { edit(Draft()) }, 46, 46, l = 8)
+        add(iconBtn(context, I.slid, 46, 26f, "Einstellungen") { push { settings() } }, 46, 46, l = 8)
     }
 
     private fun listView(top: Int) = ListView(context).apply {
@@ -370,13 +416,13 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         clipToPadding = false
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         cacheColorHint = 0
-        pad(20, top, 20, 100 + under)
+        pad(20, top, 20, NAV + 34 + under)
     }
 
     private fun empty(s: String, sub: String) = col(context, Gravity.CENTER) {
         add(text(context, s, 22f, w = 500, center = true), MATCH)
-        add(text(context, sub, 15f, c.mut, center = true, lines = 3), MATCH, t = 6)
-        pad(40, 0, 40, 100 + under)
+        add(text(context, sub, 16f, c.mut, center = true, lines = 3), MATCH, t = 6)
+        pad(40, 0, 40, NAV + 34 + under)
     }
 
     private fun calls(f: FrameLayout) {
@@ -402,6 +448,10 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             ad.notifyDataSetChanged()
             none.visibility = if (data.isEmpty()) View.VISIBLE else View.GONE
         }
+        lv.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(l: AbsListView?, state: Int) {}
+            override fun onScroll(l: AbsListView?, a: Int, b: Int, c: Int) { lv.regl() }
+        })
         lv.adapter = ad
         list = lv
         refreshList = { fill() }
@@ -411,13 +461,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         lv.setSelection(pos[0])
         f.put(col(context) {
             add(head("Anrufe"), MATCH, 48, l = 20, t = 8, r = 20, b = 16)
-            val seg = FrameLayout(context)
-            fun drawSeg() {
-                seg.removeAllViews()
-                seg.put(segment(context, "Alle", "Verpasst", !missed) { missed = !it; drawSeg(); fill(); lv.setSelection(0) })
-            }
-            drawSeg()
-            add(seg, MATCH, 44, l = 20, r = 20, b = 12)
+            add(segment(context, "Alle", "Verpasst", !missed) { missed = !it; fill(); lv.setSelection(0) }, MATCH, 48, l = 20, r = 20, b = 12)
             add(box, MATCH, 0, 1f)
         })
     }
@@ -452,7 +496,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                     r.setOnClickListener { openPerson(x.person) }
                     return r
                 }
-                val t = old as? TextView ?: text(context, "", 13f, c.mut, 500).apply { pad(12, 12, 12, 6) }
+                val t = old as? TextView ?: text(context, "", 15f, c.mut, 500).apply { pad(12, 14, 12, 7) }
                 t.text = x as String
                 return t
             }
@@ -478,7 +522,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                     p to maxOf(Find.score(p.person.name, q), if (n) 1 else 0)
                 }.filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first }
             }
-            lv.pad(20, if (q.isEmpty()) 0 else 8, if (q.isEmpty()) 28 else 20, 100 + under)
+            lv.pad(20, if (q.isEmpty()) 0 else 8, if (q.isEmpty()) 28 else 20, NAV + 34 + under)
             ad.notifyDataSetChanged()
             none.removeAllViews()
             if (rows.isEmpty()) none.put(if (q.isEmpty()) empty("Keine Kontakte", "Mit dem Plus oben legst du einen an.") else empty("Nichts gefunden", "Kein Kontakt passt zu „$q“."))
@@ -491,15 +535,15 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         refreshList = { fill() }
         lv.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(l: AbsListView?, state: Int) { if (state == AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL) h.hideKeyboard(lv) }
-            override fun onScroll(l: AbsListView?, a: Int, b: Int, c: Int) {}
+            override fun onScroll(l: AbsListView?, a: Int, b: Int, c: Int) { lv.regl() }
         })
-        lv.pad(20, 0, 28, 100 + under)
+        lv.pad(20, 0, 28, NAV + 34 + under)
         f.put(col(context) {
             add(head("Kontakte"), MATCH, 48, l = 20, t = 8, r = 20, b = 16)
             add(row(context) {
                 background = Shape(c.gl, c.st, PILL)
                 pad(14, 0, 0, 0)
-                add(Icon(context, I.find, 20f, c.mut), r = 8)
+                add(Icon(context, I.find, 23f, c.ink2), r = 10)
                 val e = field(context, "Name oder Nummer", query, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
                 e.imeOptions = EditorInfo.IME_ACTION_SEARCH
                 e.onText { query = it; fill(); lv.setSelection(0) }
@@ -508,7 +552,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                 val x = iconBtn(context, I.cross, 44, 18f, "Suche leeren", 0, 0, c.mut) { e.setText("") }
                 clear = x
                 add(x, 44, 44)
-            }, MATCH, 44, l = 20, r = 20, b = 4)
+            }, MATCH, 48, l = 20, r = 20, b = 4)
             add(FrameLayout(context).apply {
                 put(lv)
                 put(none)
@@ -517,7 +561,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                     if (i >= 0) lv.setSelection(i)
                 }
                 rail = r
-                put(r, 26, MATCH, Gravity.RIGHT, 0, 12, 2, 100 + under)
+                put(r, 26, MATCH, Gravity.RIGHT, 0, 12, 2, NAV + 34 + under)
             }, MATCH, 0, 1f)
         })
         fill()
@@ -565,7 +609,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         }
         num.setOnLongClickListener { if (dial.isNotEmpty()) h.copy(dial); true }
         f.put(col(context, Gravity.CENTER_HORIZONTAL) {
-            pad(20, 0, 20, 100 + under)
+            pad(20, 0, 20, NAV + 34 + under)
             add(View(context), 1, 0, 1f)
             add(num, MATCH)
             add(hint, WRAP, 40, t = 2, b = 10)
@@ -599,15 +643,16 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
     /* ---------- Kontaktkarte ---------- */
 
     private fun bar(right: View? = null, onBack: () -> Unit = { back() }) = row(context) {
-        add(iconBtn(context, I.left, 44, 22f, "Zurück") { onBack() }, 44, 44)
+        add(iconBtn(context, I.left, 46, 26f, "Zurück") { onBack() }, 46, 46)
         add(View(context), 0, 1, 1f)
-        if (right != null) add(right, WRAP, 44)
+        if (right != null) add(right, WRAP, 46)
     }
 
     private fun scroll(f: LinearLayout.() -> Unit) = ScrollView(context).apply {
         isVerticalScrollBarEnabled = false
         isFillViewport = true
         clipToPadding = false
+        setOnScrollChangeListener { v, _, _, _, _ -> v.regl() }
         put(col(context, Gravity.TOP or Gravity.LEFT) { pad(20, 8, 20, 32 + under); f() }, MATCH, WRAP)
     }
 
@@ -623,13 +668,13 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         val keys = nums.map { numKey(it.number) }
         val mine = h.logs.filter { !it.hidden && numKey(it.person.number) in keys }
         return scroll {
-            add(bar(pill(context, if (k != null) "Bearbeiten" else "Sichern", 15f, w = 500) {
+            add(bar(pill(context, if (k != null) "Bearbeiten" else "Sichern", 16.5f, w = 500) {
                 if (k != null) edit(Draft(k, x.first, x.last, x.firm, k.numbers.toMutableList(), h.note(main), main, p.photo)) else openNew(main)
             }), MATCH)
             add(Avatar(context, 120f, 46f).set(p), g = Gravity.CENTER_HORIZONTAL, t = 8)
-            add(text(context, p.name, 30f, center = true, lines = 2), MATCH, t = 14)
+            add(text(context, p.name, 32f, w = 500, center = true, lines = 2), MATCH, t = 14)
             val sub = mine.firstOrNull()?.let { "Zuletzt: ${it.exact.replaceFirstChar { ch -> ch.lowercase() }.let { t -> if (t.startsWith("heute") || t.startsWith("gestern")) t else it.exact }}" } ?: x.firm
-            add(text(context, sub, 15f, c.mut, center = true), MATCH, t = 4, b = 24)
+            add(text(context, sub, 16f, c.mut, center = true), MATCH, t = 5, b = 24)
             val acts = buildList {
                 if (main.isNotEmpty()) {
                     add(Triple("Anrufen", I.phone) { h.call(main) })
@@ -639,11 +684,11 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             }
             if (acts.isNotEmpty()) add(row(context) {
                 for ((i, a) in acts.withIndex()) add(col(context, Gravity.CENTER) {
-                    background = tapShape(c.gl, c.st, 22f)
-                    add(Icon(context, a.second, 24f, c.act))
-                    add(text(context, a.first, 13f), t = 5)
+                    background = tapGlass(c.gl, c.st, 24f)
+                    add(Icon(context, a.second, 28f, c.act))
+                    add(text(context, a.first, 14.5f, w = 500), t = 5)
                     tap(a.first) { a.third() }
-                }, 0, 72, 1f, l = if (i == 0) 0 else 10)
+                }, 0, 80, 1f, l = if (i == 0) 0 else 10)
             }, MATCH, b = 20)
             val info = ArrayList<Item>()
             for (n in nums) info.add(Item(n.number, sub = n.label) { h.call(n.number) })
@@ -667,7 +712,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
 
     private fun history(p: Person, keys: List<String>): View = scroll {
         add(bar(), MATCH)
-        add(text(context, "Anrufverlauf", 34f), MATCH, t = 16)
+        add(text(context, "Anrufverlauf", 35f, w = 500), MATCH, t = 16)
         add(text(context, p.name, 15f, c.mut), MATCH, t = 2, b = 20)
         val l = h.logs.filter { !it.hidden && numKey(it.person.number) in keys }
         add(rows(context, l.map { x ->
@@ -700,9 +745,9 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         val names = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         return scroll {
             add(row(context) {
-                add(pill(context, "Abbrechen", 15f, side = 16) { back() }, WRAP, 44)
+                add(pill(context, "Abbrechen", 16.5f, side = 16) { back() }, WRAP, 44)
                 add(View(context), 0, 1, 1f)
-                add(pill(context, "Fertig", 15f, fill = c.ac, stroke = 0, color = c.aci, w = 500, side = 20) {
+                add(pill(context, "Fertig", 16.5f, fill = c.ac, stroke = 0, color = c.aci, w = 500, side = 20) {
                     if ((d.first + d.last + d.firm).isBlank()) message("Name fehlt", "Gib einen Vornamen, Nachnamen oder eine Firma ein.")
                     else {
                         // Eigene Liste: die Felder auf dem Bildschirm zeigen noch auf die alte.
@@ -713,7 +758,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                     }
                 }, WRAP, 44)
             }, MATCH)
-            add(text(context, if (d.contact == null) "Neuer Kontakt" else "Bearbeiten", 34f), MATCH, t = 20, b = 20)
+            add(text(context, if (d.contact == null) "Neuer Kontakt" else "Bearbeiten", 35f, w = 500), MATCH, t = 20, b = 20)
             val pic = FrameLayout(context)
             fun drawPic() {
                 pic.removeAllViews()
@@ -781,17 +826,17 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
 
     /* ---------- Einstellungen ---------- */
 
-    private fun cap(s: String) = text(context, s, 13f, c.mut, 500).apply { pad(12, 0, 12, 0) }
+    private fun cap(s: String) = text(context, s, 15f, c.mut, 500).apply { pad(12, 0, 12, 0) }
 
     private fun settings(): View = scroll {
         add(bar(), MATCH)
-        add(text(context, "Einstellungen", 34f), MATCH, t = 16, b = 20)
+        add(text(context, "Einstellungen", 35f, w = 500), MATCH, t = 16, b = 20)
         fun choice(title: String, a: String, b: String, k: String) {
             add(cap(title), MATCH, b = 8)
             val f = FrameLayout(context)
             fun draw() {
                 f.removeAllViews()
-                f.put(segment(context, a, b, h.flag(k, true)) { h.setFlag(k, it); draw(); if (k == "notch" && it && !h.notchOn()) askNotch() })
+                f.put(segment(context, a, b, h.flag(k, true)) { h.setFlag(k, it); if (k == "notch" && it && !h.notchOn()) askNotch() })
             }
             draw()
             add(f, MATCH, 50, b = 20)
@@ -805,11 +850,11 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             val r = FrameLayout(context)
             r.background = tapShape(c.gl, c.st, 26f, i > 0, i < sw.size - 1)
             if (i > 0) r.put(View(context).apply { setBackgroundColor(c.hair) }, MATCH, 1, l = 1, r = 1)
-            r.put(row(context) { add(text(context, x.first, 17f), 0, WRAP, 1f); add(s, l = 10) }, MATCH, 56, l = 16, r = 14)
+            r.put(row(context) { add(text(context, x.first, 17.5f), 0, WRAP, 1f); add(s, l = 10) }, MATCH, 58, l = 16, r = 14)
             fun say() { r.contentDescription = "${x.first}, ${if (s.on) "ein" else "aus"}" }
             r.tap(null, false) { s.on = !s.on; h.setFlag(x.second, s.on); say() }
             say()
-            add(r, MATCH, 56, b = if (i == sw.size - 1) 20 else 0)
+            add(r, MATCH, 58, b = if (i == sw.size - 1) 20 else 0)
         }
         val m = h.remindMinutes()
         val open = h.setup().count { !it.done && !it.optional }
@@ -826,8 +871,8 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         up.background = tapShape(c.gl, c.st, 26f)
         up.put(row(context) {
             add(col(context) {
-                add(text(context, "Nach Updates suchen", 17f), MATCH)
-                add(text(context, "Version ${h.version}", 13f, c.mut), MATCH, t = 2)
+                add(text(context, "Nach Updates suchen", 17.5f), MATCH)
+                add(text(context, "Version ${h.version}", 14.5f, c.mut), MATCH, t = 2)
             }, 0, WRAP, 1f)
             add(state, l = 10)
         }, MATCH, 64, l = 16, r = 16)
@@ -837,7 +882,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
 
     private fun iconPage(): View = scroll {
         add(bar(), MATCH)
-        add(text(context, "App-Symbol", 34f), MATCH, t = 16, b = 8)
+        add(text(context, "App-Symbol", 35f, w = 500), MATCH, t = 16, b = 8)
         add(text(context, "Der Startbildschirm braucht nach dem Wechsel ein paar Sekunden. Liegt das Symbol dort fest, musst du es eventuell neu hinziehen.", 15f, c.mut, lines = 4), MATCH, b = 20)
         val box = col(context)
         fun draw() {
@@ -850,7 +895,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                     val pic = View(context)
                     pic.background = h.iconPicture(i)
                     add(pic, 72, 72)
-                    add(text(context, h.iconNames[i], 13f, if (on) c.act else c.ink, if (on) 500 else 400, center = true), MATCH, t = 10)
+                    add(text(context, h.iconNames[i], 14.5f, if (on) c.act else c.ink, if (on) 500 else 400, center = true), MATCH, t = 10)
                     tap(if (on) "${h.iconNames[i]}, ausgewählt" else h.iconNames[i]) { if (!on) { h.setIcon(i); draw() } }
                 }, 0, 132, 1f, l = if (j == 0) 0 else 10)
             }, MATCH, t = if (k == 0) 0 else 10)
@@ -899,7 +944,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                 pad(14, 0, 10, 0)
                 background = tapShape(c.inPop, c.inPopSt, 22f)
                 add(text(context, it.value.first, 16f, w = 500), MATCH)
-                add(text(context, it.value.second.name, 13f, c.mut), MATCH, t = 3)
+                add(text(context, it.value.second.name, 14f, c.mut), MATCH, t = 3)
                 tap("Testanruf: ${it.value.first}", false) { go(it.index) }
             }, 0, 60, 1f, l = if (j == 0) 0 else 8)
         }, MATCH, t = if (k == 0) 0 else 8)
@@ -937,7 +982,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         editing = true
         return scroll {
             add(bar { h.setQuick(l.map { it.trim() }.filter { it.isNotEmpty() }); back() }, MATCH)
-            add(text(context, "Schnellantworten", 34f), MATCH, t = 16, b = 8)
+            add(text(context, "Schnellantworten", 35f, w = 500), MATCH, t = 16, b = 8)
             add(text(context, "Damit lehnst du einen Anruf ab und schickst gleich eine SMS.", 15f, c.mut, lines = 3), MATCH, b = 20)
             val box = col(context)
             fun draw(focus: Boolean) {
@@ -970,7 +1015,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
 
     private fun blockedList(): View = scroll {
         add(bar(), MATCH)
-        add(text(context, "Gesperrte Nummern", 34f), MATCH, t = 16, b = 20)
+        add(text(context, "Gesperrte Nummern", 35f, w = 500), MATCH, t = 16, b = 20)
         val l = h.blocked()
         if (l.isEmpty()) add(text(context, "Keine Nummer ist gesperrt.", 17f, c.mut), MATCH, l = 4)
         else add(rows(context, l.map { n ->
@@ -983,7 +1028,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
 
     private fun setup(): View = scroll {
         add(bar(), MATCH)
-        add(text(context, "Einrichtung", 34f), MATCH, t = 16, b = 8)
+        add(text(context, "Einrichtung", 35f, w = 500), MATCH, t = 16, b = 8)
         add(text(context, "Damit Anrufe über diese App laufen und das Pop-up überall erscheint.", 15f, c.mut, lines = 3), MATCH, b = 20)
         val steps = h.setup()
         for ((i, s) in steps.withIndex()) {
@@ -994,7 +1039,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                 pad(16, 14, 14, 14)
                 add(col(context) {
                     add(text(context, s.title, 17f, w = 500, lines = 2), MATCH)
-                    add(text(context, s.sub, 13f, c.mut, lines = 5), MATCH, t = 3)
+                    add(text(context, s.sub, 14.5f, c.mut, lines = 6), MATCH, t = 3)
                 }, 0, WRAP, 1f)
                 if (s.done) add(Icon(context, I.check, 24f, c.okt), l = 12, r = 6)
                 else add(text(context, "Erlauben", 15f, c.aci, 500, center = true).apply { background = Shape(c.ac, 0, PILL); pad(14, 0, 14, 0) }, WRAP, 36, l = 12)
@@ -1002,7 +1047,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
             if (!s.done) r.tap(null, false, s.go)
             add(r, MATCH)
         }
-        if (steps.any { !it.done }) add(text(context, "Sagt Android „Eingeschränkte Einstellung“ oder „Zugriff verweigert“? Dann öffne Einstellungen → Apps → Telefon, tippe oben rechts auf die drei Punkte und wähle „Eingeschränkte Einstellungen zulassen“. Danach geht es hier weiter.", 13f, c.mut, lines = 12), MATCH, l = 12, t = 16, r = 12)
+        if (steps.any { !it.done }) add(text(context, "Sagt Android „Eingeschränkte Einstellung“ oder „Zugriff verweigert“? Dann öffne in den Einstellungen „Apps“ und dort „Telefon“, tippe oben rechts auf die drei Punkte und wähle „Eingeschränkte Einstellungen zulassen“. Danach geht es hier weiter.", 14f, c.mut, lines = 12), MATCH, l = 12, t = 16, r = 12)
     }
 
     /* ---------- Menüs ---------- */
@@ -1010,7 +1055,22 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
     private fun close() {
         if (over.childCount == 0) return
         h.hideKeyboard(over)
+        // Menü gleitet nach unten weg. Bis dahin liegt es in einer eigenen Ebene und nimmt keine Tipps mehr an.
+        val scrim = over.getChildAt(0)
+        val box = over.getChildAt(1)
         over.removeAllViews()
+        if (scrim != null && box != null) {
+            val away = object : FrameLayout(context), Pane { override val back: Bitmap? get() = null }
+            away.clipToPadding = false
+            away.setPadding(0, top0, 0, bot0)
+            away.put(scrim)
+            (scrim.layoutParams as LayoutParams).setMargins(0, -top0, 0, -bot0)
+            away.put(box, MATCH, WRAP, Gravity.BOTTOM, 12, 12, 12, 12)
+            away.off()
+            addView(away, LayoutParams(MATCH, MATCH, 0))
+            scrim.animate().alpha(0f).setDuration(220).start()
+            box.animate().translationY(box.height + px(40f)).setDuration(260).setInterpolator(ease).withEndAction { removeView(away) }.start()
+        }
         over.isClickable = false
         asking = false
     }
@@ -1024,7 +1084,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         over.put(scrim)
         (scrim.layoutParams as LayoutParams).setMargins(0, -top0, 0, -bot0)
         scrim.tap("Schließen", false) { close() }
-        val box = panel(context, title, body)
+        val box = panel(context, title, body) { listOf(waves, page) }
         over.put(box, MATCH, WRAP, Gravity.BOTTOM, 12, 12, 12, 12)
         scrim.alpha = 0f
         scrim.animate().alpha(1f).setDuration(250).start()
@@ -1056,6 +1116,8 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         add(e, MATCH, 128, b = 12)
         add(pill(context, "Sichern", 17f, fill = c.ac, stroke = 0, color = c.aci, w = 500) { h.setNote(number, e.text.toString().trim()); close(); refresh() }, MATCH, 52)
     })
+
+    private companion object { const val NAV = 74 }
 }
 
 /** Nummer lesbar gruppieren, ohne beim Wählen etwas zu verändern. */

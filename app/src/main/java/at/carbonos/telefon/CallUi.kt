@@ -899,6 +899,8 @@ class FullView(ctx: Context, private val act: Act, private val moving: Boolean =
     /** Liegt über dem Wellenbild: Knöpfe darin sind normale Flächen, kein Glas auf den Wellen. */
     private val sheet = object : FrameLayout(ctx), Pane { override val back: Bitmap? get() = null }
     override val back: Bitmap? get() = waves.picture()
+    override val soft: Bitmap? get() = waves.blurred()
+    override val softScale: Float get() = waves.blurScale
     private val live = ArrayList<(CallVm) -> Unit>()
     private var key: Any? = null
     private var sheetKey: Any? = null
@@ -1167,7 +1169,7 @@ class FullView(ctx: Context, private val act: Act, private val moving: Boolean =
         (scrim.layoutParams as LayoutParams).setMargins(0, -top0, 0, -bot0)
         sheet.clipToPadding = false
         scrim.tap(out, false) { close() }
-        val box = panel(context, title, body())
+        val box = panel(context, title, body()) { listOf(waves, this@FullView.body) }
         sheet.put(box, MATCH, WRAP, Gravity.BOTTOM, 12, 12, 12, 12)
         if (anim) {
             scrim.alpha = 0f
@@ -1315,26 +1317,34 @@ fun rows(ctx: Context, items: List<Item>, inPop: Boolean = false, chevron: Boole
         if (up) r.put(View(ctx).apply { setBackgroundColor(c.hair) }, MATCH, 1, l = 1, r = 1)
         r.put(row(ctx) {
             pad(16, 8, 16, 8)
-            minimumHeight = dp(56)
-            if (it.icon != null) add(Icon(ctx, it.icon, 23f, it.color ?: c.act), r = 14)
+            minimumHeight = dp(58)
+            if (it.icon != null) add(Icon(ctx, it.icon, 25f, it.color ?: c.act), r = 14)
             add(col(ctx) {
-                if (it.sub.isNotEmpty()) add(text(ctx, it.sub, 13f, c.mut), MATCH, b = 2)
-                add(text(ctx, it.name, 17f, it.color ?: c.ink, lines = 3), MATCH)
+                if (it.sub.isNotEmpty()) add(text(ctx, it.sub, 14f, c.mut), MATCH, b = 3)
+                add(text(ctx, it.name, 17.5f, it.color ?: c.ink, lines = 3), MATCH)
             }, 0, WRAP, 1f)
-            if (it.value.isNotEmpty()) add(text(ctx, it.value, 15f, c.mut), l = 8)
-            if (chevron) add(Icon(ctx, I.right, 18f, c.faint), l = 6)
+            if (it.value.isNotEmpty()) add(text(ctx, it.value, 15.5f, c.mut), l = 8)
+            if (chevron) add(Icon(ctx, I.right, 20f, c.mut), l = 6)
         }, MATCH, WRAP)
         r.tap(null, false, it.go)
         add(r, MATCH)
     }
 }
 
-/** Karte, die von unten kommt. */
-fun panel(ctx: Context, title: String, body: View): LinearLayout = col(ctx) {
+/** Karte, die von unten kommt: milchiges Glas über den Ansichten src. */
+fun panel(ctx: Context, title: String, body: View, src: () -> List<View>): FrameLayout {
+    val r = Ui.nested(Ui.cornerBottom, 12f, 36f).coerceIn(28f, 48f)
+    val f = FrameLayout(ctx)
+    f.put(LiveGlass(ctx, r, alpha(Ui.c.pop, 0xB8), Ui.c.pop, 28f, src))
+    f.put(sheetBody(ctx, title, body), MATCH, WRAP)
+    f.isClickable = true
+    return f
+}
+
+private fun sheetBody(ctx: Context, title: String, body: View): LinearLayout = col(ctx) {
     pad(12, 10, 12, 12)
-    background = Shape(Ui.c.pop, Ui.c.popSt, Ui.nested(Ui.cornerBottom, 12f, 36f).coerceIn(28f, 48f))
     isClickable = true
     add(View(ctx).apply { background = Shape(Ui.c.faint, 0, PILL) }, 36, 5, g = Gravity.CENTER_HORIZONTAL)
-    add(text(ctx, title, 13f, Ui.c.mut, 500), MATCH, l = 4, t = 14, b = 10, r = 4)
+    add(text(ctx, title, 15f, Ui.c.ink2, 500), MATCH, l = 4, t = 14, b = 12, r = 4)
     add(body, MATCH)
 }
