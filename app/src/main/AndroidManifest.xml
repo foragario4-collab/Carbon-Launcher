@@ -227,7 +227,6 @@
             android:screenOrientation="portrait"
             android:showWhenLocked="true"
             android:taskAffinity="at.carbonos.telefon.call"
-            android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize|stateHidden" />
 
         <service

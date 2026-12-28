@@ -16,8 +16,8 @@ object Dial {
     fun toast(ctx: Context, s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
 
     fun call(ctx: Context, number: String): Boolean {
-        val n = plain(number).ifEmpty { number }
-        if (n.isEmpty()) return false
+        val n = dialable(number).ifEmpty { number }
+        if (n.isEmpty()) { toast(ctx, "Keine Nummer vorhanden"); return false }
         val tm = ctx.getSystemService(TelecomManager::class.java)
         try {
             if (n.startsWith("*#*#") && n.endsWith("#*#*") && n.length > 8) {

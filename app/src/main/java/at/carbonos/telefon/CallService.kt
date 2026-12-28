@@ -26,6 +26,7 @@ import android.os.Vibrator
 import android.provider.Settings
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.DisconnectCause
 import android.telecom.InCallService
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
@@ -35,6 +36,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import android.widget.Toast
 import kotlin.math.abs
 
 /** Wird vom System gestartet, sobald ein Anruf läuft. */
@@ -70,6 +72,11 @@ class CallService : InCallService() {
             refresh()
         }
         override fun onDetailsChanged(call: Call, details: Call.Details) { Hub.details(this@CallService, call); refresh() }
+        override fun onPostDialWait(call: Call, rest: String) {
+            Hub.wait = call to rest
+            full()
+            refresh()
+        }
         override fun onConferenceableCallsChanged(call: Call, l: List<Call>) = refresh()
         override fun onParentChanged(call: Call, parent: Call?) = refresh()
         override fun onChildrenChanged(call: Call, children: List<Call>) = refresh()
@@ -115,6 +122,7 @@ class CallService : InCallService() {
         val first = Hub.calls.isEmpty()
         val ring = Hub.state(call) == Call.STATE_RINGING
         if (first) {
+            before = null
             Hub.talked = !ring
             Hub.sheet = ""
             Hub.form = Form.NONE
@@ -130,8 +138,18 @@ class CallService : InCallService() {
     override fun onCallRemoved(call: Call) {
         if (call !in Hub.calls) return
         call.unregisterCallback(cb)
+        why(call)
         Hub.remove(call)
         refresh()
+    }
+
+    /** Kam der Anruf nicht zustande, sagt die App warum, statt einfach zu verschwinden. */
+    private fun why(call: Call) {
+        val c = call.details?.disconnectCause ?: return
+        if (c.code != DisconnectCause.ERROR && c.code != DisconnectCause.BUSY && c.code != DisconnectCause.RESTRICTED) return
+        val s = listOf(c.description, c.label).firstOrNull { !it.isNullOrBlank() }?.toString()
+            ?: if (c.code == DisconnectCause.BUSY) "Besetzt" else "Anruf nicht möglich"
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show()
     }
 
     override fun onCallAudioStateChanged(audioState: CallAudioState) {
@@ -225,6 +243,8 @@ class CallService : InCallService() {
 
     /** Vollbild wurde verlassen (z. B. Startbildschirm): Mini-Leiste zeigen. */
     fun left() {
+        // SIM-Auswahl verlassen = doch nicht anrufen.
+        if (Hub.vm()?.phase == Phase.SIM && !locked()) { Hub.act(this, A.HANG); return }
         if (Hub.form == Form.FULL && !locked()) pop(if (Hub.ringing != null && Hub.current == null) Form.POP else Form.MINI)
         // Ohne Pop-up (gesperrt oder nicht erlaubt) bleibt sonst kein Weg zurück ins Gespräch.
         if (pop == null) checkSoon()
@@ -383,7 +403,23 @@ class CallService : InCallService() {
 
     /* ---------- Ton-Ausgabe und SIM ---------- */
 
-    fun route(r: Int) = setAudioRoute(r)
+    /** Wo der Ton vor dem Lautsprecher war, z. B. im Auto. Dorthin geht er danach zurück. */
+    private var before: Pair<Int, BluetoothDevice?>? = null
+
+    fun speaker() {
+        val a = Hub.audio
+        if (a?.route != CallAudioState.ROUTE_SPEAKER) {
+            before = a?.let { it.route to try { it.activeBluetoothDevice } catch (e: Exception) { null } }
+            setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            return
+        }
+        val b = before
+        before = null
+        if (b != null && b.first == CallAudioState.ROUTE_BLUETOOTH && a.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH != 0) {
+            val d = b.second
+            if (d != null && d in devices()) requestBluetoothAudio(d) else setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
+        } else setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+    }
 
     private fun devices(): List<BluetoothDevice> = try { Hub.audio?.supportedBluetoothDevices?.toList() ?: emptyList() } catch (e: Exception) { emptyList() }
 
@@ -447,7 +483,9 @@ class CallService : InCallService() {
     }
 
     private fun startRingExtras() {
-        if (Prefs.flag("flash", false)) { flashing = true; blink.on = false; Hub.main.post(blink) }
+        // „Unbekannte lautlos“ gilt auch für den Blitz.
+        val quiet = Prefs.flag("unknown", false) && Hub.ringing?.let { !TestCall.isTest(it) && !Hub.person(it).known } == true
+        if (Prefs.flag("flash", false) && !quiet) { flashing = true; blink.on = false; Hub.main.post(blink) }
         if (Prefs.flag("flip", false)) {
             val sm = getSystemService(SensorManager::class.java)
             sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { flat = false; sensing = true; sm.registerListener(flip, it, SensorManager.SENSOR_DELAY_UI) }

@@ -35,6 +35,8 @@ class Draft(
     var firm: String = "",
     var numbers: MutableList<Num> = mutableListOf(),
     var note: String = "",
+    /** Zu welcher Nummer die Notiz gehört. */
+    var noteNum: String = "",
     var photo: Bitmap? = null,
     var photoNew: Boolean = false
 )
@@ -130,10 +132,18 @@ object T9 {
     fun hit(name: String, q: String) = digits(name).split(' ').any { it.startsWith(q) }
 }
 
+/** So wird gewählt: Buchstaben werden zu Ziffern (0800 TAXI), „,“ (Pause) und „;“ (Warten) bleiben für Durchwahlen erhalten, die (0) in +43 (0) 660 fällt weg. */
+fun dialable(n: String): String = n.trim().let { if (it.startsWith("+") || it.startsWith("00")) it.replace("(0)", "") else it }.lowercase().map { ch ->
+    when (ch) {
+        in 'a'..'z' -> "22233344455566677778889999"[ch - 'a']
+        else -> ch
+    }
+}.joinToString("").filter { it.isDigit() || it in "+*#,;" }
+
 fun plain(n: String) = n.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
 
 /** Gleiche Nummer, egal ob 0660…, +43 660… oder 0043 660… */
-fun numKey(n: String): String = plain(n).let { if (it.length > 8 && it[0] != '*' && it[0] != '#') it.takeLast(8) else it }
+fun numKey(n: String): String = plain(dialable(n).substringBefore(',').substringBefore(';')).let { if (it.length > 8 && it[0] != '*' && it[0] != '#') it.takeLast(8) else it }
 
 /** Zeile mit Person, wird beim Scrollen wiederverwendet. */
 private class PersonRow(ctx: Context, log: Boolean) : FrameLayout(ctx) {
@@ -311,7 +321,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
     private fun keepPos() { list?.let { pos[tab] = it.firstVisiblePosition } }
 
     fun openTab(t: Int) { keepPos(); close(); tab = t; root() }
-    fun openDial(n: String) { dial = plain(n); openTab(2) }
+    fun openDial(n: String) { dial = dialable(n); openTab(2) }
     fun openPerson(p: Person) { close(); push { contact(p) } }
     fun openNew(n: String) { close(); edit(Draft(numbers = mutableListOf(Num(n, "Mobil", 2)))) }
     fun openSetup() { close(); push { setup() } }
@@ -551,7 +561,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         hint.pad(18, 0, 18, 0)
         hint.tap(null, true) {
             val m = match
-            if (m != null) { dial = plain(m.second); draw() } else if (dial.length > 4) openNew(dial)
+            if (m != null) { dial = dialable(m.second); draw() } else if (dial.length > 4) openNew(dial)
         }
         num.setOnLongClickListener { if (dial.isNotEmpty()) h.copy(dial); true }
         f.put(col(context, Gravity.CENTER_HORIZONTAL) {
@@ -567,7 +577,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
                 add(View(context), key, 1)
                 add(callBtn(context, true, key, 34f, "Anrufen") {
                     if (dial.isNotEmpty()) h.call(dial)
-                    else h.logs.firstOrNull { it.kind == 1 }?.let { dial = plain(it.person.number); draw() }
+                    else h.logs.firstOrNull { it.kind == 1 }?.let { dial = dialable(it.person.number); draw() }
                 }, key, key, l = 28)
                 add(del, key, key, l = 28)
             }, t = 14, b = 16)
@@ -614,7 +624,7 @@ class AppView(ctx: Context, private val h: Host) : FrameLayout(ctx) {
         val mine = h.logs.filter { !it.hidden && numKey(it.person.number) in keys }
         return scroll {
             add(bar(pill(context, if (k != null) "Bearbeiten" else "Sichern", 15f, w = 500) {
-                if (k != null) edit(Draft(k, x.first, x.last, x.firm, k.numbers.toMutableList(), h.note(main), p.photo)) else openNew(main)
+                if (k != null) edit(Draft(k, x.first, x.last, x.firm, k.numbers.toMutableList(), h.note(main), main, p.photo)) else openNew(main)
             }), MATCH)
             add(Avatar(context, 120f, 46f).set(p), g = Gravity.CENTER_HORIZONTAL, t = 8)
             add(text(context, p.name, 30f, center = true, lines = 2), MATCH, t = 14)

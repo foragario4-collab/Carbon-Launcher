@@ -26,6 +26,13 @@ object Hub {
     /** Ist das Vollbild gerade wirklich zu sehen? */
     var onScreen = false
     var sheet = ""
+        set(v) { field = v; if (v != "note") noteP = null }
+    /** Für wen die offene Notiz ist. Bleibt gleich, auch wenn inzwischen ein anderer Anruf vorne ist. */
+    private var noteP: Person? = null
+    /** Durchwahl mit „;“: Ziffern, die erst nach Nachfrage gesendet werden. */
+    var wait: Pair<Call, String>? = null
+    /** Soll angenommen werden, sobald der andere Anruf wirklich weg ist. */
+    private var next: Call? = null
     var ended: CallVm? = null
     /** Wurde der letzte Anruf angenommen oder selbst gewählt? Nur dann gibt es „Anruf beendet“. */
     var talked = false
@@ -39,7 +46,7 @@ object Hub {
     @Suppress("DEPRECATION")
     fun state(c: Call) = c.state
 
-    fun numberOf(c: Call): String = c.details?.handle?.schemeSpecificPart?.let { Uri.decode(it) } ?: ""
+    fun numberOf(c: Call): String = c.details?.handle?.schemeSpecificPart?.let { Uri.decode(it).substringBefore(',').substringBefore(';') } ?: ""
 
     fun add(ctx: Context, c: Call) {
         calls.add(c)
@@ -78,23 +85,39 @@ object Hub {
 
     private fun fallback(c: Call, n: String): Person {
         if (TestCall.isTest(c)) return TestCall.person(c)
+        if (c.details?.handle?.scheme == "voicemail" || n.isNotEmpty() && isVoicemail(n)) return Person("Mailbox", n)
         if (n.isEmpty()) return Person("Unterdrückte Nummer", "", known = false)
-        if (c.details?.handle?.scheme == "voicemail") return Person("Mailbox", n)
         val net = c.details?.callerDisplayName
         return if (!net.isNullOrBlank() && plain(net) != plain(n)) Person(net, n, Repo.fmt(n), known = false) else Person(Repo.fmt(n), n, known = false)
     }
 
+    private fun isVoicemail(n: String) = try {
+        val v = svc?.getSystemService(TelecomManager::class.java)?.getVoiceMailNumber(null)
+        !v.isNullOrEmpty() && plain(v) == plain(n)
+    } catch (e: Exception) { false }
+
     fun remove(c: Call) {
-        val last = vm()
         val p = person(c)
         calls.remove(c)
         who.remove(c)
+        if (wait?.first === c) wait = null
+        takeNext()
         if (calls.isEmpty()) {
             val t = c.details?.connectTimeMillis ?: 0L
-            ended = if (talked) CallVm(p, Phase.END, endSecs = if (t > 0) (System.currentTimeMillis() - t) / 1000 else 0, note = last?.note ?: "", canPop = false) else null
-            sheet = ""
+            ended = if (talked) CallVm(p, Phase.END, endSecs = if (t > 0) (System.currentTimeMillis() - t) / 1000 else 0, note = Prefs.note(p.number), noteName = noteP?.name ?: "", canPop = false) else null
+            // Wer gerade eine Notiz tippt, tippt nach dem Auflegen einfach weiter.
+            if (ended == null || sheet != "note") sheet = ""
         }
     }
+
+    private fun takeNext() {
+        val n = next ?: return
+        next = null
+        if (n in calls && state(n) == Call.STATE_RINGING) n.answer(VideoProfile.STATE_AUDIO_ONLY)
+    }
+
+    /** Sichert einen angefangenen Text, wenn das Notizfeld von etwas anderem verdrängt wird. */
+    fun keepNote(s: String) { if (!test) noteP?.let { Prefs.setNote(it.number, s.trim()) } }
 
     fun person(c: Call): Person =
         if (c.details?.hasProperty(Call.Details.PROPERTY_CONFERENCE) == true) Person("Konferenz", "", "${c.children.size} Personen")
@@ -135,7 +158,9 @@ object Hub {
             quick = if (ph == Phase.RING) Prefs.quick else emptyList(),
             swipe = ph == Phase.RING && locked && Prefs.flag("swipe", true),
             canPop = !locked && ctx.overlayOk(),
-            note = Prefs.note(p.number)
+            note = Prefs.note((noteP ?: p).number),
+            noteName = noteP?.name ?: "",
+            wait = wait?.takeIf { it.first === c }?.second ?: ""
         )
     }
 
@@ -154,35 +179,55 @@ object Hub {
             changed()
             return
         }
+        // Ohne Nummer geht manches nicht. Dann nichts tun und es sagen, statt einfach aufzulegen.
+        val needs = a in setOf(A.QUICK, A.OWN_MSG, A.MESSAGE, A.REMIND, A.BLOCK, A.REDIAL, A.CONTACT) || a == A.SHEET && (x == "quick" || x == "note")
+        if (!test && needs && p?.number.isNullOrEmpty()) {
+            Dial.toast(ctx, "Ohne Nummer nicht möglich")
+            return
+        }
         when (a) {
             A.ACCEPT -> ring?.answer(VideoProfile.STATE_AUDIO_ONLY)
             A.DECLINE -> ring?.reject(false, null)
             A.QUICK -> { sheet = ""; ring?.reject(true, x as String) }
             A.OWN_MSG -> { sheet = ""; ring?.reject(false, null); p?.let { Dial.sms(ctx, it.number) } }
-            A.REMIND -> if (p != null && p.number.isEmpty()) Dial.toast(ctx, "Ohne Nummer ist keine Erinnerung möglich") else if (p != null) { ring?.reject(false, null); Remind.set(ctx, p); Dial.toast(ctx, "Erinnerung in ${Remind.span()}") }
+            A.REMIND -> if (p != null) { ring?.reject(false, null); Remind.set(ctx, p); Dial.toast(ctx, "Erinnerung in ${Remind.span()}") }
             A.SILENCE -> { silence(ctx); Dial.toast(ctx, "Lautlos") }
             A.BLOCK -> if (p != null && p.number.isNotEmpty()) {
                 sheet = ""
                 Dial.toast(ctx, if (Repo.block(ctx, p.number, true)) "Nummer gesperrt" else "Sperren nicht möglich")
                 if (ring != null && cur == null) ring.reject(false, null) else cur?.disconnect()
             }
-            A.HANG -> { sheet = ""; if (cur != null) cur.disconnect() else ring?.reject(false, null) }
-            A.SPEAKER -> s?.route(if (audio?.route == CallAudioState.ROUTE_SPEAKER) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_SPEAKER)
+            A.HANG -> {
+                sheet = ""
+                // Bei der SIM-Auswahl abgebrochen: es gab kein Gespräch, also auch kein „Beendet“.
+                if (cur != null && state(cur) == Call.STATE_SELECT_PHONE_ACCOUNT && calls.size == 1) talked = false
+                if (cur != null) cur.disconnect() else ring?.reject(false, null) }
+            A.SPEAKER -> s?.speaker()
             A.MUTE -> s?.setMuted(!(audio?.isMuted ?: false))
             A.HOLD -> if (cur != null) { if (state(cur) == Call.STATE_HOLDING) cur.unhold() else cur.hold() }
-            A.TONE -> cur?.let { c -> c.playDtmfTone(x as Char); main.postDelayed({ c.stopDtmfTone() }, 160) }
+            A.TONE -> cur?.let { c ->
+                // Schnell getippt: den alten Ton sauber beenden, sonst schneidet sein Ende den neuen ab.
+                toneEnd?.let { main.removeCallbacks(it); it.run() }
+                c.playDtmfTone(x as Char)
+                toneEnd = Runnable { c.stopDtmfTone(); toneEnd = null }.also { main.postDelayed(it, 160) }
+            }
+            A.WAIT -> { wait?.let { it.first.postDialContinue(x as Boolean) }; wait = null }
             A.SWAP -> held?.unhold()
             A.MERGE -> if (cur != null) {
                 val o = cur.conferenceableCalls.firstOrNull()
                 if (o != null) cur.conference(o) else cur.mergeConference()
             }
             A.TAKE_HOLD -> ring?.answer(VideoProfile.STATE_AUDIO_ONLY)
-            A.TAKE_END -> { val r = ring; active?.disconnect() ?: held?.disconnect(); main.postDelayed({ r?.answer(VideoProfile.STATE_AUDIO_ONLY) }, 400) }
+            A.TAKE_END -> {
+                next = ring
+                if (cur == null) takeNext() else { cur.disconnect(); main.postDelayed({ takeNext() }, 3000) }
+            }
             A.REFUSE -> ring?.reject(false, null)
             A.ROUTE -> { sheet = ""; s?.pickRoute(x as Int) }
             A.SIM -> cur?.let { c -> s?.sims()?.getOrNull(x as Int)?.let { c.phoneAccountSelected(it.first, false) } }
             A.SHEET -> {
                 sheet = x as String
+                if (sheet == "note") noteP = p
                 if (sheet.isNotEmpty() && sheet != "quick" && form != Form.FULL) s?.full()
             }
             A.FULL -> { sheet = ""; s?.full() }
@@ -192,8 +237,9 @@ object Hub {
             A.MESSAGE -> { sheet = ""; if (ended == null) s?.pop(Form.MINI); p?.let { Dial.sms(ctx, it.number) } }
             A.CONTACT -> { sheet = ""; s?.pop(Form.MINI); p?.let { Dial.open(ctx, MainActivity.person(ctx, it.number)) } }
             A.NOTE -> {
-                p?.let { Prefs.setNote(it.number, x as String) }
-                ended = ended?.copy(note = x as String)
+                val q = noteP ?: p
+                q?.let { Prefs.setNote(it.number, x as String) }
+                if (q?.number == ended?.p?.number) ended = ended?.copy(note = x as String)
                 sheet = ""
             }
             A.REDIAL -> p?.let { Dial.call(ctx, it.number) }
@@ -202,6 +248,8 @@ object Hub {
         s?.update()
         changed()
     }
+
+    private var toneEnd: Runnable? = null
 
     fun silence(ctx: Context) = try { TestCall.quiet(); ctx.getSystemService(TelecomManager::class.java).silenceRinger() } catch (e: SecurityException) { }
 }

@@ -35,10 +35,10 @@ class CallActivity : Activity() {
         Prefs.init(this)
         Ui.setup(this)
         setShowWhenLocked(true)
-        setTurnScreenOn(true)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        wake(Hub.vm()?.phase == Phase.RING)
         edgeToEdge()
         view = FullView(this) { a, x -> Hub.act(this, a, x) }
+        view.keep = { Hub.keepNote(it) }
         view.setOnApplyWindowInsetsListener { _, i ->
             view.insets(i.systemWindowInsetTop, i.systemWindowInsetBottom)
             i
@@ -46,6 +46,15 @@ class CallActivity : Activity() {
         setContentView(view)
         Hub.listen(changed)
         render()
+    }
+
+    /** Nur beim Klingeln geht der Bildschirm von selbst an und bleibt an. Im Gespräch darf man ihn ausschalten. */
+    private var awake: Boolean? = null
+    private fun wake(on: Boolean) {
+        if (awake == on) return
+        awake = on
+        setTurnScreenOn(on)
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onNewIntent(i: Intent) {
@@ -56,6 +65,7 @@ class CallActivity : Activity() {
     override fun onStart() {
         super.onStart()
         visible = true
+        shown = this
         Hub.onScreen = true
         if (Hub.calls.isNotEmpty()) {
             Hub.form = Form.FULL
@@ -68,11 +78,14 @@ class CallActivity : Activity() {
     override fun onStop() {
         super.onStop()
         visible = false
-        Hub.onScreen = false
+        // Eine neuere Ansicht ist schon da: deren Zustand nicht anfassen.
+        val mine = shown === this
+        if (mine) { shown = null; Hub.onScreen = false }
         Hub.main.removeCallbacks(tick)
         if (!isChangingConfigurations) {
-            if (Hub.calls.isEmpty()) { Hub.ended = null; finish() }
-            else Hub.svc?.left()
+            view.draft()?.let { if (Hub.calls.isEmpty()) Hub.keepNote(it) }
+            if (Hub.calls.isEmpty()) { if (mine) { Hub.ended = null; Hub.sheet = "" }; finish() }
+            else if (mine && !isFinishing) Hub.svc?.left()
         }
     }
 
@@ -86,6 +99,8 @@ class CallActivity : Activity() {
         if (isFinishing) return
         val v = Hub.vm()
         if (v == null) {
+            // Aufgelegt, aber noch nicht abgemeldet: gleich kommt „Beendet“.
+            if (Hub.calls.isNotEmpty()) return
             finishAndRemoveTask()
             return
         }
@@ -93,6 +108,7 @@ class CallActivity : Activity() {
             moveTaskToBack(true)
             return
         }
+        wake(v.phase == Phase.RING)
         view.show(v, Hub.sheet)
         Hub.main.removeCallbacks(close)
         if (v.phase == Phase.END) Hub.main.postDelayed(close, 6000)
@@ -103,13 +119,15 @@ class CallActivity : Activity() {
         val v = Hub.vm()
         when {
             Hub.sheet.isNotEmpty() -> Hub.act(this, A.SHEET, "")
+            v?.phase == Phase.SIM -> Hub.act(this, A.HANG)
             v == null || v.phase == Phase.END -> Hub.act(this, A.DONE)
-            v.canPop && v.phase != Phase.SIM && v.second == null -> Hub.act(this, A.POP)
-            v.phase != Phase.RING && v.phase != Phase.SIM -> moveTaskToBack(true)
+            v.canPop && v.second == null -> Hub.act(this, A.POP)
+            v.phase != Phase.RING -> moveTaskToBack(true)
         }
     }
 
     companion object {
+        private var shown: CallActivity? = null
         fun intent(c: Context): Intent = Intent(c, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
     }
 }

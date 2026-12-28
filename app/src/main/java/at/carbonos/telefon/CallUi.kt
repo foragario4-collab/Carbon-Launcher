@@ -38,12 +38,14 @@ data class CallVm(
     val quick: List<String> = emptyList(),
     val swipe: Boolean = false,
     val canPop: Boolean = true,
-    val note: String = ""
+    val note: String = "",
+    val noteName: String = "",
+    val wait: String = ""
 )
 
 enum class A {
     ACCEPT, DECLINE, QUICK, OWN_MSG, REMIND, SILENCE, BLOCK, HANG, SPEAKER, MUTE, HOLD, TONE, ADD, MESSAGE, NOTE,
-    ROUTE, SWAP, MERGE, TAKE_HOLD, TAKE_END, REFUSE, FULL, POP, MINI, SHEET, REDIAL, DONE, CONTACT, SIM
+    ROUTE, SWAP, MERGE, TAKE_HOLD, TAKE_END, REFUSE, FULL, POP, MINI, SHEET, REDIAL, DONE, CONTACT, SIM, WAIT
 }
 
 typealias Act = (A, Any?) -> Unit
@@ -440,7 +442,7 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         add(row(context) {
             add(btn("Nachricht", I.msg) { act(A.SHEET, "quick") }, 0, 44, 1f)
             add(btn("Erinnern", I.clock) { act(A.REMIND, null) }, 0, 44, 1f, l = 8)
-            if (v.p.known) add(btn("Lautlos", I.belloff) { act(A.SILENCE, null) }, 0, 44, 1f, l = 8)
+            if (v.p.known || v.p.number.isEmpty()) add(btn("Lautlos", I.belloff) { act(A.SILENCE, null) }, 0, 44, 1f, l = 8)
             else add(btn("Sperren", I.block) { act(A.BLOCK, null) }, 0, 44, 1f, l = 8)
         }, MATCH, t = 12)
     }
@@ -607,6 +609,7 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         val s: Any? = when {
             v.second != null -> v.second
             v.phase == Phase.SIM -> v.sims
+            v.wait.isNotEmpty() -> "wait " + v.wait
             sh == "more" -> listOf("more", v.routes)
             sh == "note" -> "note"
             sh == "quick" && v.phase == Phase.RING -> v.quick
@@ -614,14 +617,18 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         }
         if (s != sheetKey) {
             val anim = (s is List<*> && s.firstOrNull() == "more") != (sheetKey is List<*> && (sheetKey as List<*>).firstOrNull() == "more") || s == null || sheetKey == null
+            // Zweiter Anruf oder Nachfrage verdrängt das Notizfeld: Text sichern.
+            if (sh == "note" && sheetKey == "note") draft()?.let { keep(it) }
+            noteField = null
             sheetKey = s
             sheet.removeAllViews()
             when {
                 v.second != null -> secondCall(v.second)
-                v.phase == Phase.SIM -> bottom("Mit welcher SIM anrufen?", anim, false) { simRows(v) }
+                v.phase == Phase.SIM -> bottom("Mit welcher SIM anrufen?", anim, "Abbrechen", { act(A.HANG, null) }) { simRows(v) }
+                v.wait.isNotEmpty() -> bottom("Weitere Ziffern senden?", anim, null, {}) { waitRows(v) }
                 s == null -> {}
                 sh == "more" -> bottom("Ton über", anim) { moreRows(v) }
-                sh == "note" -> bottom("Notiz zu ${v.p.name}", anim) { noteBox(v) }
+                sh == "note" -> bottom("Notiz zu ${v.noteName.ifEmpty { v.p.name }}", anim) { noteBox(v) }
                 else -> bottom("Ablehnen mit Nachricht", anim) { quickRows(context, v, act) }
             }
         }
@@ -796,14 +803,14 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
     }
 
-    private fun bottom(title: String, anim: Boolean, closable: Boolean = true, body: () -> View) {
+    private fun bottom(title: String, anim: Boolean, out: String? = "Schließen", close: () -> Unit = { act(A.SHEET, "") }, body: () -> View) {
         val scrim = View(context)
         scrim.setBackgroundColor(0x66000000)
         sheet.put(scrim)
         // Abdunklung reicht auch unter Status- und Navigationsleiste.
         (scrim.layoutParams as LayoutParams).setMargins(0, -top0, 0, -bot0)
         sheet.clipToPadding = false
-        scrim.tap(if (closable) "Schließen" else null, false) { if (closable) act(A.SHEET, "") }
+        scrim.tap(out, false) { close() }
         val box = panel(context, title, body())
         sheet.put(box, MATCH, WRAP, Gravity.BOTTOM, 12, 12, 12, 12)
         if (anim) {
@@ -836,10 +843,22 @@ class FullView(ctx: Context, private val act: Act) : FrameLayout(ctx) {
         ), true), MATCH)
     }
 
-    private fun simRows(v: CallVm) = rows(context, v.sims.mapIndexed { i, s -> Item(s, I.phone) { act(A.SIM, i) } }, true)
+    private fun simRows(v: CallVm) = rows(context, v.sims.mapIndexed { i, s -> Item(s, I.phone) { act(A.SIM, i) } } + Item("Abbrechen", I.cross) { act(A.HANG, null) }, true)
+
+    private fun waitRows(v: CallVm) = rows(context, listOf(
+        Item("${v.wait} senden", I.keys) { act(A.WAIT, true) },
+        Item("Nicht senden", I.up) { act(A.WAIT, false) }
+    ), true)
+
+    private var noteField: android.widget.EditText? = null
+    /** Nimmt einen angefangenen Notiztext entgegen, wenn das Feld verdrängt wird. */
+    var keep: (String) -> Unit = {}
+    /** Was gerade im offenen Notizfeld steht. */
+    fun draft(): String? = noteField?.text?.toString()
 
     private fun noteBox(v: CallVm) = col(context) {
         val e = field(context, "Schreib etwas auf …", v.note, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, 5)
+        noteField = e
         e.background = Shape(Ui.c.inPop, Ui.c.inPopSt, 22f)
         e.pad(16, 14, 16, 14)
         add(e, MATCH, 128)

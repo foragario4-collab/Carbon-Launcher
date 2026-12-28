@@ -89,6 +89,13 @@ object Repo {
         return try { byPhone(ctx, number) } catch (e: Exception) { null } ?: try { similar(ctx, number) } catch (e: Exception) { null }
     }
 
+    /** Ist die Nummer ein Kontakt? null = lässt sich gerade nicht sagen (keine Erlaubnis oder Fehler). */
+    fun known(ctx: Context, number: String): Boolean? {
+        if (!ctx.has(Manifest.permission.READ_CONTACTS)) return null
+        if (number.isEmpty()) return false
+        return try { (byPhone(ctx, number) ?: similar(ctx, number)) != null } catch (e: Exception) { null }
+    }
+
     private fun byPhone(ctx: Context, number: String): Person? {
         val u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
         return ctx.contentResolver.query(u, arrayOf("_id", "display_name", "type", "label", "photo_uri"), null, null, null)?.use { q ->
@@ -245,10 +252,24 @@ object Repo {
             val was = old?.numbers?.firstOrNull { it.dataId == n.dataId && n.dataId != 0L }
             if (was == n) continue
             val b = if (was != null) ContentProviderOperation.newUpdate(at(n.dataId)) else insert(Phone.CONTENT_ITEM_TYPE)
-            ops.add(b.withValue("data1", n.number.trim()).withValue("data2", n.type).withValue("data3", null).build())
+            ops.add(b.withValue("data1", n.number.trim()).withValue("data2", n.type).withValue("data3", if (n.type == 0) n.label else null).build())
         }
         cr.applyBatch(ContactsContract.AUTHORITY, ops)
-        d.numbers.firstOrNull()?.let { Prefs.setNote(it.number, d.note.trim()) }
+        saveNote(d)
+    }
+
+    /** Die Notiz bleibt bei der Nummer, zu der sie gehört, auch wenn diese gerade geändert wurde. */
+    private fun saveNote(d: Draft) {
+        val txt = d.note.trim()
+        val from = d.contact?.numbers?.firstOrNull { d.noteNum.isNotEmpty() && numKey(it.number) == numKey(d.noteNum) }
+        val same = from?.let { f -> d.numbers.firstOrNull { it.dataId == f.dataId && f.dataId != 0L } ?: d.numbers.firstOrNull { numKey(it.number) == numKey(f.number) } }
+        if (same != null) {
+            if (numKey(same.number) != numKey(d.noteNum)) Prefs.setNote(d.noteNum, "")
+            Prefs.setNote(same.number, txt)
+        } else d.numbers.firstOrNull()?.let {
+            // Neue oder gelöschte Nummer: nie eine vorhandene Notiz überschreiben oder leeren.
+            if (txt.isNotEmpty() && (from == null || Prefs.note(it.number).isEmpty())) Prefs.setNote(it.number, txt)
+        }
     }
 
     fun delete(ctx: Context, c: Contact) = tryIt {

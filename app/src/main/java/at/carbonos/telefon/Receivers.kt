@@ -67,7 +67,7 @@ class ScreenService : CallScreeningService() {
     override fun onScreenCall(d: Call.Details) {
         Prefs.init(this)
         val n = d.handle?.schemeSpecificPart ?: ""
-        val quiet = Prefs.flag("unknown", false) && Repo.lookup(this, n) == null
+        val quiet = Prefs.flag("unknown", false) && Repo.known(this, n) == false
         respondToCall(d, CallResponse.Builder().setSilenceCall(quiet).build())
     }
 }

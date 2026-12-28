@@ -31,6 +31,7 @@ class MainActivity : Activity(), Host {
     private var ringFor: Contact? = null
     private var pending: Intent? = null
     private var watching = false
+    @Volatile private var front = false
     private val load = Runnable { reload() }
     private val watch = object : ContentObserver(Hub.main) {
         override fun onChange(self: Boolean) {
@@ -66,9 +67,15 @@ class MainActivity : Activity(), Host {
 
     override fun onResume() {
         super.onResume()
+        front = true
         observe()
         Hub.main.removeCallbacks(load)
         Hub.main.post(load)
+    }
+
+    override fun onPause() {
+        front = false
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -90,7 +97,8 @@ class MainActivity : Activity(), Host {
         io.execute {
             val c = try { Repo.contacts(this) } catch (e: Exception) { emptyList() }
             val l = try { Repo.logs(this, Repo.byNumber(c)) } catch (e: Exception) { emptyList() }
-            if (isDialer()) {
+            // Nur wenn man die App wirklich sieht, sonst verschwindet die Meldung über verpasste Anrufe ungelesen.
+            if (front && isDialer()) {
                 Repo.seen(this)
                 try { getSystemService(TelecomManager::class.java).cancelMissedCallsNotification() } catch (e: SecurityException) { }
             }
