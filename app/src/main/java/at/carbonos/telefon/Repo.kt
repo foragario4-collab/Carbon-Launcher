@@ -86,13 +86,28 @@ object Repo {
     /** Einzelner schneller Nachschlag für eingehende Anrufe. */
     fun lookup(ctx: Context, number: String): Person? {
         if (number.isEmpty() || !ctx.has(Manifest.permission.READ_CONTACTS)) return null
-        return try {
-            val u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
-            ctx.contentResolver.query(u, arrayOf("_id", "display_name", "type", "label", "photo_uri"), null, null, null)?.use { q ->
-                if (!q.moveToFirst()) null
-                else Person(q.getString(1) ?: number, number, label(ctx, q.getInt(2), q.getString(3)), photo(ctx, q.getString(4)), true, q.getLong(0))
+        return try { byPhone(ctx, number) } catch (e: Exception) { null } ?: try { similar(ctx, number) } catch (e: Exception) { null }
+    }
+
+    private fun byPhone(ctx: Context, number: String): Person? {
+        val u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+        return ctx.contentResolver.query(u, arrayOf("_id", "display_name", "type", "label", "photo_uri"), null, null, null)?.use { q ->
+            if (!q.moveToFirst()) null
+            else Person(q.getString(1) ?: number, number, label(ctx, q.getInt(2), q.getString(3)), photo(ctx, q.getString(4)), true, q.getLong(0))
+        }
+    }
+
+    /** Gleiche Nummer, anders gespeichert (0660 … oder +43 660 …): vergleicht wie die Anrufliste die letzten Ziffern. */
+    private fun similar(ctx: Context, number: String): Person? {
+        val k = numKey(number)
+        if (k.length < 7) return null
+        return ctx.contentResolver.query(Phone.CONTENT_URI, arrayOf("contact_id", "display_name", "data1", "data2", "data3", "photo_uri"), null, null, null)?.use { q ->
+            while (q.moveToNext()) {
+                if (numKey(q.getString(2) ?: continue) != k) continue
+                return Person(q.getString(1) ?: continue, number, label(ctx, q.getInt(3), q.getString(4)), photo(ctx, q.getString(5)), true, q.getLong(0))
             }
-        } catch (e: Exception) { null }
+            null
+        }
     }
 
     /** Wie viele Kalendertage ist das her? */

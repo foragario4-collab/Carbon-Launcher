@@ -48,10 +48,23 @@ object Hub {
         if (TestCall.isTest(c)) { who[c] = TestCall.person(c); return }
         val n = numberOf(c)
         who[c] = fallback(c, n)
-        val job = io.submit { Repo.lookup(ctx, n)?.let { p -> main.post { if (c in calls) { who[c] = p; changed() } } } }
+        val job = find(ctx, c, n)
         // Kurz warten, damit gleich der Name statt der Nummer erscheint.
-        try { job.get(250, TimeUnit.MILLISECONDS) } catch (e: Exception) { }
+        try { job.get(250, TimeUnit.MILLISECONDS)?.let { who[c] = it } } catch (e: Exception) { }
     }
+
+    /** Sucht den Kontakt. Kommt der Name erst später an, erfahren es Pop-up und Vollbild. */
+    private fun find(ctx: Context, c: Call, n: String) = io.submit(java.util.concurrent.Callable<Person?> {
+        val p = Repo.lookup(ctx, n)
+        if (p != null) main.post {
+            if (c in calls && who[c] != p) {
+                who[c] = p
+                svc?.update()
+                changed()
+            }
+        }
+        p
+    })
 
     /** Nummer kann bei gewählten Anrufen erst später bekannt sein. */
     fun details(ctx: Context, c: Call) {
@@ -59,7 +72,7 @@ object Hub {
         val n = numberOf(c)
         if (who[c]?.number != n && n.isNotEmpty()) {
             who[c] = fallback(c, n)
-            io.submit { Repo.lookup(ctx, n)?.let { p -> main.post { if (c in calls) { who[c] = p; changed() } } } }
+            find(ctx, c, n)
         }
     }
 

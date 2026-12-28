@@ -260,6 +260,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
         val k = listOf(m, notch, v.p, v.quick.takeIf { m == Pop.QUICK })
         vm = v
         if (k != key) {
+            // Nur der Name kam nach: Inhalt tauschen, nicht noch einmal aufklappen.
+            val same = key != null && mode == m
             val first = key == null
             key = k
             mode = m
@@ -297,7 +299,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
             body.isClickable = true
             host.put(body, if (m == Pop.MINI) WRAP else MATCH, WRAP)
             put(host, if (m == Pop.MINI) WRAP else MATCH, WRAP)
-            if (notch != null) {
+            if (same) Unit
+            else if (notch != null) {
                 // Wächst aus der Kamera heraus.
                 body.pivotX = dp(if (m == Pop.MINI) 80 else 190).toFloat()
                 body.pivotY = 0f
