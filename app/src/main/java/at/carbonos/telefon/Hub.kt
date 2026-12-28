@@ -146,7 +146,7 @@ object Hub {
             A.DECLINE -> ring?.reject(false, null)
             A.QUICK -> { sheet = ""; ring?.reject(true, x as String) }
             A.OWN_MSG -> { sheet = ""; ring?.reject(false, null); p?.let { Dial.sms(ctx, it.number) } }
-            A.REMIND -> if (p != null) { ring?.reject(false, null); Remind.set(ctx, p); Dial.toast(ctx, "Erinnerung in ${Remind.span()}") }
+            A.REMIND -> if (p != null && p.number.isEmpty()) Dial.toast(ctx, "Ohne Nummer ist keine Erinnerung möglich") else if (p != null) { ring?.reject(false, null); Remind.set(ctx, p); Dial.toast(ctx, "Erinnerung in ${Remind.span()}") }
             A.SILENCE -> { silence(ctx); Dial.toast(ctx, "Lautlos") }
             A.BLOCK -> if (p != null && p.number.isNotEmpty()) {
                 sheet = ""

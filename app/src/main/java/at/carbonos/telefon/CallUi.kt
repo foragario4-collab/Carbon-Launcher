@@ -121,8 +121,9 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
 
     override fun onDraw(canvas: Canvas) {
         val c = getChildAt(0) ?: return
-        if (c.scaleX != 1f) { if (moving && glow != 0) postInvalidateOnAnimation(); return }
         prepare(c)
+        canvas.save()
+        follow(canvas, c)
         // Ohne Ausschneiden: die Fläche deckt die Mitte ab, so bleiben die Rundungen glatt.
         if (blur > 0f && !(night && glow != 0)) {
             p.style = Paint.Style.FILL
@@ -139,12 +140,21 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
                 ring(canvas, 0f, px(i * 2.2f))
             }
         }
+        canvas.restore()
+    }
+
+    /** Licht und Kanten wachsen beim Aufklappen genau mit der Fläche mit, statt erst danach zu erscheinen. */
+    private fun follow(canvas: Canvas, c: View) {
+        if (c.scaleX == 1f && c.scaleY == 1f) return
+        canvas.scale(c.scaleX, c.scaleY, c.left + c.pivotX, c.top + c.pivotY)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         val c = getChildAt(0) ?: return
-        if (c.scaleX != 1f || edge == null) return
+        if (edge == null) return
+        canvas.save()
+        follow(canvas, c)
         p.color = 0xFFFFFFFF.toInt()
         if (night && !black) {
             // Ringe liegen komplett innen, bis knapp an den Rand.
@@ -173,6 +183,7 @@ class PopHost(ctx: Context, private val r: Float, private val blur: Float = 20f,
             ring(canvas, px(0.6f), px(1.2f))
         }
         p.shader = null
+        canvas.restore()
         if (moving && glow != 0) postInvalidateOnAnimation()
     }
 
@@ -293,7 +304,8 @@ class PopView(ctx: Context, private val moving: Boolean, var notch: Notch? = nul
                 body.scaleX = if (m == Pop.MINI) 0.7f else 0.4f
                 body.scaleY = if (m == Pop.MINI) 0.8f else 0.25f
                 // Sofort deckend schwarz, sonst schimmert die Kamera beim Aufklappen kurz durch.
-                body.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(ease).withEndAction { host.invalidate() }.start()
+                body.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(ease)
+                    .setUpdateListener { host.invalidate() }.withEndAction { host.invalidate() }.start()
             } else if (first) {
                 host.translationY = -px(220f)
                 host.animate().translationY(0f).setDuration(480).setInterpolator(ease).start()
