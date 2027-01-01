@@ -7,7 +7,7 @@ import android.graphics.drawable.Drawable
 
 /** App-Symbol wechseln: jedes Symbol ist ein eigener Eintrag im Manifest, eingeschaltet ist immer einer. */
 object AppIcon {
-    val names = listOf("Glas Hell", "Glas Dunkel", "Glas Farbe", "Glas Grün", "Schwarz", "Weiß", "Titan", "Linie", "Carbon", "Papier", "Terrakotta", "Pflaume")
+    val names = listOf("Neutral", "Glas Dunkel", "Graphit", "Glas Hell", "Schwarz", "Weiß", "Titan", "Linie", "Carbon", "Papier", "Ton", "Schiefer")
     private val pics = intArrayOf(R.mipmap.ic_launcher0, R.mipmap.ic_launcher1, R.mipmap.ic_launcher2, R.mipmap.ic_launcher3, R.mipmap.ic_launcher4, R.mipmap.ic_launcher5, R.mipmap.ic_launcher6, R.mipmap.ic_launcher7, R.mipmap.ic_launcher8, R.mipmap.ic_launcher9, R.mipmap.ic_launcher10, R.mipmap.ic_launcher11)
 
     private fun part(c: Context, i: Int) = ComponentName(c.packageName, "at.carbonos.telefon.Icon$i")
